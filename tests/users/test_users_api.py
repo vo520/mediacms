@@ -50,6 +50,22 @@ class UserListApiTest(TestCase):
         self.assertTrue(entry["api_url"].endswith(f"/api/v1/users/{self.alice.username}"))
         self.assertNotIn("email", entry)
 
+    @override_settings(USER_SEARCH_FIELD="name_username_email")
+    def test_enabling_email_search_does_not_expose_emails_to_anonymous_users(self):
+        entry = next(u for u in self.client.get("/api/v1/users").json()["results"] if u["username"] == self.alice.username)
+        self.assertNotIn("email", entry)
+
+    @override_settings(USER_SEARCH_FIELD="name_username_email")
+    def test_enabling_email_search_exposes_emails_to_editors(self):
+        self.client.force_authenticate(self.editor)
+        entry = next(u for u in self.client.get("/api/v1/users").json()["results"] if u["username"] == self.alice.username)
+        self.assertEqual(entry["email"], self.alice.email)
+
+    @override_settings(USERS_NEEDS_TO_BE_APPROVED=True)
+    def test_approval_state_is_not_exposed_to_anonymous_users(self):
+        entry = next(u for u in self.client.get("/api/v1/users").json()["results"] if u["username"] == self.alice.username)
+        self.assertNotIn("is_approved", entry)
+
     @override_settings(ALLOW_ANONYMOUS_USER_LISTING=False)
     def test_anonymous_cannot_list_users_when_anonymous_listing_is_disabled(self):
         self.assertEqual(self.client.get("/api/v1/users").status_code, 403)

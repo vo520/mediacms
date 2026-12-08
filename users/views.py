@@ -5,6 +5,7 @@ from allauth.account.adapter import get_adapter
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import EmailMessage
 from django.db.models import Q
@@ -27,6 +28,7 @@ from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 
 from cms.permissions import IsUserOrManager
+from files import helpers
 from files.methods import (
     get_interactive_email_connection,
     is_mediacms_editor,
@@ -176,6 +178,10 @@ def contact_user(request, username):
         )
     user = User.objects.filter(username=username).first()
     if user and (user.allow_contact or is_mediacms_editor(request.user)):
+        rate_key = f"contact_user_sent:{request.user.id}"
+        if cache.get(rate_key, 0) >= settings.CONTACT_USER_DAILY_LIMIT:
+            return Response({"detail": "Daily message limit reached."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
         from_email = request.user.email
         subject = f"[{settings.PORTAL_NAME}] - Message from {from_email}"
         body = request.data.get("body")
@@ -210,6 +216,8 @@ Sender email: %s\n
                 {"detail": "Message could not be sent. Please try again later."},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
+
+        cache.set(rate_key, cache.get(rate_key, 0) + 1, 24 * 60 * 60)
 
     return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -255,7 +263,7 @@ class UserList(APIView):
         if exclude_self and request.user.is_authenticated:
             users = users.exclude(id=request.user.id)
 
-        if settings.USERS_NEEDS_TO_BE_APPROVED:
+        if settings.USERS_NEEDS_TO_BE_APPROVED and is_mediacms_editor(request.user):
             is_approved = request.GET.get("is_approved")
             if is_approved == "true":
                 users = users.filter(is_approved=True)
@@ -496,9 +504,16 @@ class LoginView(APIView):
         responses={200: openapi.Response('user details', LoginSerializer), 404: 'Bad request'},
     )
     def post(self, request):
+        attempt_key = f"login_failed:{helpers.get_client_ip(request)}:{request.data.get('username', '')}"
+        if cache.get(attempt_key, 0) >= settings.LOGIN_FAIL_LIMIT:
+            return Response({"detail": "Too many failed login attempts. Try again later."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
         data = request.data
 
         serializer = self.serializer_class(data=data)
-        serializer.is_valid(raise_exception=True)
+        if not serializer.is_valid():
+            cache.set(attempt_key, cache.get(attempt_key, 0) + 1, settings.LOGIN_FAIL_WINDOW_SECONDS)
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+        cache.delete(attempt_key)
         return Response(serializer.data, status=status.HTTP_200_OK)

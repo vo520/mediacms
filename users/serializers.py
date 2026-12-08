@@ -22,6 +22,19 @@ class UserSerializer(serializers.ModelSerializer):
     def get_thumbnail_url(self, obj):
         return self.context["request"].build_absolute_uri(obj.thumbnail_url())
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        viewer = getattr(self.context.get("request"), "user", None)
+
+        from files.methods import is_mediacms_editor
+
+        privileged = bool(viewer) and (viewer == instance or is_mediacms_editor(viewer))
+        if not (privileged and settings.USER_SEARCH_FIELD == "name_username_email"):
+            data.pop("email", None)
+        if not (bool(viewer) and is_mediacms_editor(viewer)):
+            data.pop("is_approved", None)
+        return data
+
     class Meta:
         model = User
         read_only_fields = [
@@ -33,6 +46,7 @@ class UserSerializer(serializers.ModelSerializer):
             "is_editor",
             "is_manager",
             "email_is_verified",
+            "email",
         ]
         fields = [
             "description",
@@ -47,11 +61,8 @@ class UserSerializer(serializers.ModelSerializer):
             "is_editor",
             "is_manager",
             "email_is_verified",
+            "email",
         ]
-
-        if settings.USER_SEARCH_FIELD == "name_username_email":
-            fields.append("email")
-            read_only_fields.append("email")
 
         if settings.USERS_NEEDS_TO_BE_APPROVED:
             fields.append("is_approved")

@@ -35,6 +35,13 @@ class text_filter extends \core_filters\text_filter {
 
         $newtext = $text;
 
+        $parsed_url = parse_url($mediacmsurl);
+        $host = preg_quote($parsed_url['host'] ?? '', '/');
+        $scheme = preg_quote($parsed_url['scheme'] ?? 'https', '/');
+
+        // Allow http or https, and optional path prefix
+        $path_prefix = preg_quote(rtrim($parsed_url['path'] ?? '', '/'), '/');
+
         // 1. Handle [mediacms:TOKEN] tag
         $pattern_tag = '/\[mediacms:([a-zA-Z0-9]+)\]/';
         $newtext = preg_replace_callback($pattern_tag, [$this, 'callback_tag'], $newtext);
@@ -62,13 +69,6 @@ class text_filter extends \core_filters\text_filter {
 
         // Regex for plain-text MediaCMS view/embed URLs (not inside iframe src="" — those
         // were already handled by 2a above).
-        $parsed_url = parse_url($mediacmsurl);
-        $host = preg_quote($parsed_url['host'] ?? '', '/');
-        $scheme = preg_quote($parsed_url['scheme'] ?? 'https', '/');
-
-        // Allow http or https, and optional path prefix
-        $path_prefix = preg_quote(rtrim($parsed_url['path'] ?? '', '/'), '/');
-
         // Pattern: https://HOST/PREFIX/view?m=TOKEN
         // Also handle /embed?m=TOKEN
         $pattern_url = '/(' . $scheme . ':\/\/' . $host . $path_prefix . '\/(view|embed)\?m=([a-zA-Z0-9]+)(?:&[^\s<]*)?)/';
@@ -121,7 +121,7 @@ class text_filter extends \core_filters\text_filter {
             $embed_params
         );
 
-        $launch_url = (new moodle_url('/filter/mediacms/launch.php', $launch_params))->out(false);
+        $launch_url = (new moodle_url('/filter/mediacms/launch.php', $launch_params))->out();
 
         // Reconstruct the opening iframe tag with the new src, keeping all other attributes.
         return $before_src . 'src=' . $quote . $launch_url . $quote;

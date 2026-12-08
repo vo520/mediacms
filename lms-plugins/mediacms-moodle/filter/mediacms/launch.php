@@ -21,10 +21,12 @@ $height = optional_param('height', 0, PARAM_INT);
 $width = optional_param('width', 0, PARAM_INT);
 
 // Extract embed parameters
-$showTitle = optional_param('showTitle', '', PARAM_TEXT);
-$showUserAvatar = optional_param('showUserAvatar', '', PARAM_TEXT);
-$linkTitle = optional_param('linkTitle', '', PARAM_TEXT);
-$startTime = optional_param('t', '', PARAM_TEXT);
+// These end up in the newline separated custom params sent to MediaCMS, so a line break
+// inside a value would add claims of its own.
+$showTitle = trim(preg_replace('/[\r\n]+/', ' ', optional_param('showTitle', '', PARAM_TEXT)));
+$showUserAvatar = trim(preg_replace('/[\r\n]+/', ' ', optional_param('showUserAvatar', '', PARAM_TEXT)));
+$linkTitle = trim(preg_replace('/[\r\n]+/', ' ', optional_param('linkTitle', '', PARAM_TEXT)));
+$startTime = trim(preg_replace('/[\r\n]+/', ' ', optional_param('t', '', PARAM_TEXT)));
 $show_media_page = optional_param('show_media_page', '', PARAM_TEXT);
 
 // Get configuration

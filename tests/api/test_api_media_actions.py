@@ -7,6 +7,7 @@ from rest_framework.test import APIClient
 from actions.models import MediaAction
 from files.models import Category, EmbedMediaCourse, Media, MediaPermission
 from files.tests import create_account, create_media
+from rbac.models import RBACGroup, RBACMembership, RBACRole
 
 
 def actions_url(media):
@@ -113,6 +114,47 @@ class MediaActionsPostTest(TestCase):
         owner_client.force_authenticate(self.owner)
         self.assertEqual(self.act("like", client=owner_client).status_code, 201)
         self.assertTrue(MediaAction.objects.filter(media=self.media, user=self.owner, action="like").exists())
+
+    def test_viewer_of_a_shared_private_media_can_act(self):
+        Media.objects.filter(pk=self.media.pk).update(state="private")
+        MediaPermission.objects.create(owner_user=self.owner, user=self.user, media=self.media, permission="viewer")
+        self.assertEqual(self.act("like").status_code, 201)
+        self.assertTrue(MediaAction.objects.filter(media=self.media, user=self.user, action="like").exists())
+
+    def test_editor_can_act_on_someone_elses_private_media(self):
+        Media.objects.filter(pk=self.media.pk).update(state="private")
+        editor_client = APIClient()
+        editor_client.force_authenticate(create_account(is_editor=True))
+        self.assertEqual(self.act("like", client=editor_client).status_code, 201)
+
+
+@override_settings(USE_RBAC=True)
+class MediaActionsRBACTest(TestCase):
+    def setUp(self):
+        self.owner = create_account()
+        self.member = create_account()
+        self.outsider = create_account()
+
+        category = Category.objects.create(title="actions course", is_rbac_category=True)
+        group = RBACGroup.objects.create(name="actions group")
+        group.categories.add(category)
+        RBACMembership.objects.create(user=self.member, rbac_group=group, role=RBACRole.MEMBER)
+        self.media = create_media(self.owner, title="rbac private actions", state="private", category=[category])
+
+    def act(self, user, action="like"):
+        client = APIClient()
+        client.force_authenticate(user)
+        return client.post(actions_url(self.media), {"type": action}, format="json")
+
+    def test_group_member_can_act_on_private_media_of_the_category(self):
+        self.assertEqual(self.act(self.member).status_code, 201)
+        self.assertTrue(MediaAction.objects.filter(media=self.media, user=self.member, action="like").exists())
+
+    def test_user_outside_the_group_is_still_rejected(self):
+        response = self.act(self.outsider)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["detail"], "media is private")
+        self.assertFalse(MediaAction.objects.filter(media=self.media).exists())
 
 
 class MediaActionsAnonymousTest(TestCase):

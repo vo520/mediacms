@@ -347,7 +347,8 @@ class TestImportGroup(TestCase):
         group = import_group(self.service, self.provider, "staff")
 
         self.assertEqual((group.name, group.description), ("Staff", "everybody employed"))
-        self.assertEqual(list(RBACMembership.objects.filter(rbac_group=group).values_list("user__email", "role")), [("jdoe@example.edu", "member")])
+        # jdoe is listed twice, as member and then as manager; the higher role wins
+        self.assertEqual(list(RBACMembership.objects.filter(rbac_group=group).values_list("user__email", "role")), [("jdoe@example.edu", "manager")])
         self.assertIn("could not import member ghost", MigrationService.objects.get(pk=self.service.pk).log)
         self.assertEqual(MigrationRecord.objects.get(service=self.service, object_type="group").log, "created group Staff with 1 member(s)")
 
@@ -357,6 +358,15 @@ class TestImportGroup(TestCase):
         again = import_group(self.service, self.provider, "staff")
         self.assertEqual(first, again)
         self.assertEqual(RBACMembership.objects.filter(rbac_group=first).count(), 1)
+
+    @override_settings(USE_RBAC=True)
+    def test_a_member_already_in_the_group_is_raised_to_the_higher_role(self):
+        group = import_group(self.service, self.provider, "staff")
+        RBACMembership.objects.filter(rbac_group=group).update(role="member")
+
+        import_group(self.service, self.provider, "staff")
+
+        self.assertEqual(list(RBACMembership.objects.filter(rbac_group=group).values_list("role", flat=True)), ["manager"])
 
     @override_settings(USE_RBAC=True)
     def test_a_name_taken_by_another_group_is_suffixed(self):

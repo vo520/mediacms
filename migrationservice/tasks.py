@@ -333,6 +333,7 @@ def attach_rbac_group(service, provider, category, payload, source_id):
             service.append_log(f"category {source_id}: could not import member {member['userId']}: {exc}")
             continue
         if RBACMembership.objects.filter(user=user, rbac_group=group).exists():
+            grant_rbac_role(group, user, member["role"])
             continue
         RBACMembership.objects.create(user=user, rbac_group=group, role=member["role"])
         added += 1
@@ -372,6 +373,7 @@ def import_group(service, provider, source_id):
             service.append_log(f"group {source_id}: could not import member {member['userId']}: {exc}")
             continue
         if RBACMembership.objects.filter(user=user, rbac_group=group).exists():
+            grant_rbac_role(group, user, member["role"])
             continue
         RBACMembership.objects.create(user=user, rbac_group=group, role=member["role"])
         added += 1
@@ -583,12 +585,10 @@ def panopto_people(service, provider, principals, role_map, rank):
 
 
 def grant_rbac_role(group, user, role):
-    membership = RBACMembership.objects.filter(user=user, rbac_group=group).first()
-    if membership is None:
-        RBACMembership.objects.create(user=user, rbac_group=group, role=role)
-    elif RBAC_ROLE_RANK.index(role) > RBAC_ROLE_RANK.index(membership.role):
-        membership.role = role
-        membership.save(update_fields=["role"])
+    roles = set(RBACMembership.objects.filter(user=user, rbac_group=group).values_list("role", flat=True))
+    target = max(roles | {role}, key=RBAC_ROLE_RANK.index)
+    RBACMembership.objects.filter(user=user, rbac_group=group).exclude(role=target).delete()
+    RBACMembership.objects.get_or_create(user=user, rbac_group=group, role=target)
 
 
 def attach_panopto_group(service, provider, category, folder, access):

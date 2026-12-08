@@ -110,6 +110,10 @@ class NextStateTests(TestCase):
     def test_invalid_next_state_falls_back_to_the_workflow_default(self):
         self.assertEqual(methods.get_next_state(self.regular, "private", "bogus"), "unlisted")
 
+    @override_settings(PORTAL_WORKFLOW="private_verified")
+    def test_invalid_next_state_falls_back_to_a_media_state(self):
+        self.assertEqual(methods.get_next_state(self.regular, "private", "bogus"), "private")
+
     @override_settings(PORTAL_WORKFLOW="private")
     def test_private_workflow_blocks_users_from_publishing(self):
         self.assertEqual(methods.get_next_state(self.regular, "private", "public"), "private")
@@ -147,6 +151,24 @@ class UserOrSessionTests(TestCase):
         self.assertEqual(ret["user_session"], request.session.session_key)
         self.assertEqual(ret["remote_ip_addr"], "192.168.1.10")
         self.assertNotIn("user_id", ret)
+
+
+class PrepareQueryTests(TestCase):
+    def test_a_term_keeps_its_prefix_search(self):
+        self.assertIn("biolog", str(helpers.prepare_query("The Biology!")))
+
+    def test_stop_words_alone_leave_nothing_to_search_for(self):
+        self.assertIsNone(helpers.prepare_query("the of and"))
+
+    def test_an_empty_query_leaves_nothing_to_search_for(self):
+        self.assertIsNone(helpers.prepare_query(""))
+        self.assertIsNone(helpers.prepare_query(None))
+
+    def test_several_terms_are_all_required(self):
+        prepared = helpers.prepare_query("biology class")
+
+        self.assertIn("biolog", str(prepared))
+        self.assertIn("class", str(prepared))
 
 
 class PreSaveActionTests(TestCase):

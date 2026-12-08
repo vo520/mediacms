@@ -56,6 +56,22 @@ class MediaAuthTest(TestCase):
         uri = f'/media/encoded/23/owner/{self.private_uid}.mp4'
         self.assertEqual(self._auth(uri).status_code, 403)
 
+    @override_settings(USE_X_ACCEL_REDIRECT=False)
+    def test_private_media_stays_denied_when_x_accel_redirects_are_off(self):
+        # The setting decides how files are served, never whether they are protected
+        uri = f'/media/encoded/23/owner/{self.private_uid}.mp4'
+        self.assertEqual(self._auth(uri).status_code, 403)
+
+    @override_settings(USERS_NEEDS_TO_BE_APPROVED=True)
+    def test_private_media_denied_to_an_unapproved_owner(self):
+        from users.models import User
+
+        User.objects.filter(pk=self.owner.pk).update(is_approved=None)
+        client = Client()
+        client.force_login(self.owner)
+        uri = f'/media/encoded/23/owner/{self.private_uid}.mp4'
+        self.assertEqual(self._auth(uri, client).status_code, 403)
+
     def test_a_private_media_made_unlisted_is_served_at_once(self):
         uri = f'/media/encoded/23/owner/{self.private_uid}.mp4'
         self.assertEqual(self._auth(uri).status_code, 403)

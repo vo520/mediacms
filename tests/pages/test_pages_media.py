@@ -2,6 +2,7 @@ from django.contrib.messages import get_messages
 from django.test import TestCase, override_settings
 
 from actions.models import MediaAction
+from files import helpers
 from files.models import Category, Media, MediaPermission
 from files.tests import create_account, create_media
 from files.tests.media_utils import SMALL_VIDEO
@@ -115,7 +116,18 @@ class MediaPageEncodingMessageTest(TestCase):
 class EmbedPageTest(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.media = create_media(create_account(), title="embedded image")
+        cls.owner = create_account()
+        cls.media = create_media(cls.owner, title="embedded image")
+        cls.private = create_media(cls.owner, title="embedded private image", state="private")
+
+    def test_embed_of_private_media_is_forbidden_to_anonymous_users(self):
+        response = self.client.get("/embed", {"m": self.private.friendly_token})
+        self.assertEqual(response.status_code, 403)
+
+    def test_embed_of_private_media_is_rendered_for_its_owner(self):
+        self.client.force_login(self.owner)
+        response = self.client.get("/embed", {"m": self.private.friendly_token})
+        self.assertEqual(response.status_code, 200)
 
     def test_embed_without_token_redirects_home(self):
         response = self.client.get("/embed")
@@ -136,6 +148,22 @@ class EmbedPageTest(TestCase):
     def test_embed_page_is_not_wrapped_in_the_portal_sidebar_layout(self):
         response = self.client.get("/embed", {"m": self.media.friendly_token})
         self.assertTemplateNotUsed(response, "base.html")
+
+    def test_embed_ignores_a_parent_media_base_that_was_not_signed(self):
+        response = self.client.get("/embed", {"m": self.media.friendly_token, "mode": "lms_embed_mode", "parent_media_base": "https://phish.example"})
+        self.assertEqual(response.context["PARENT_MEDIA_BASE"], "null")
+        self.assertContains(response, "window.PARENT_MEDIA_BASE = null;")
+
+    def test_embed_exposes_a_signed_parent_media_base(self):
+        signed = helpers.sign_parent_media_base("https://lms.example/my_media.php?courseid=2")
+        response = self.client.get("/embed", {"m": self.media.friendly_token, "mode": "lms_embed_mode", "parent_media_base": signed})
+        self.assertEqual(response.context["PARENT_MEDIA_BASE"], '"https://lms.example/my_media.php?courseid=2"')
+        self.assertContains(response, 'window.PARENT_MEDIA_BASE = "https://lms.example/my_media.php?courseid=2";')
+
+    def test_embed_ignores_a_signed_parent_media_base_that_is_not_a_web_url(self):
+        signed = helpers.sign_parent_media_base("javascript:alert(1)")
+        response = self.client.get("/embed", {"m": self.media.friendly_token, "mode": "lms_embed_mode", "parent_media_base": signed})
+        self.assertEqual(response.context["PARENT_MEDIA_BASE"], "null")
 
 
 class MediaListingPagesTest(TestCase):

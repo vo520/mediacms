@@ -1,12 +1,10 @@
 from django.conf import settings
-from django.contrib.postgres.search import SearchQuery
 from django.contrib.syndication.views import Feed
 from django.urls import reverse
 from django.utils.feedgenerator import Rss201rev2Feed
 
 from . import helpers
 from .models import Category, Media
-from .stop_words import STOP_WORDS
 
 
 class MediaRSSFeed(Rss201rev2Feed):
@@ -120,15 +118,7 @@ class SearchRSSFeed(Feed):
         elif tag:
             media = media.filter(tags__title=tag)
         elif query:
-            # same as on files.views.MediaSearch: move this processing to a prepare_query function
-            query = helpers.clean_query(query)
-            q_parts = [q_part.rstrip("y") for q_part in query.split() if q_part not in STOP_WORDS]
-            if q_parts:
-                query = SearchQuery(q_parts[0] + ":*", search_type="raw")
-                for part in q_parts[1:]:
-                    query &= SearchQuery(part + ":*", search_type="raw")
-            else:
-                query = None
+            query = helpers.prepare_query(query)
         if query:
             media = media.filter(search=query)
 

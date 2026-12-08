@@ -83,7 +83,7 @@ class CommentDetail(APIView):
             return media
         except PermissionDenied:
             return Response({"detail": "bad permissions"}, status=status.HTTP_400_BAD_REQUEST)
-        except BaseException:
+        except Media.DoesNotExist:
             return Response(
                 {"detail": "media file does not exist"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -120,8 +120,8 @@ class CommentDetail(APIView):
         """
         if uid:
             try:
-                comment = Comment.objects.get(uid=uid)
-            except BaseException:
+                comment = Comment.objects.get(uid=uid, media__friendly_token=friendly_token)
+            except Comment.DoesNotExist:
                 return Response(
                     {"detail": "comment does not exist"},
                     status=status.HTTP_400_BAD_REQUEST,

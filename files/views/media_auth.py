@@ -171,9 +171,6 @@ def media_auth(request):
     the query string is discarded before anything reads it. Anything unresolvable is
     denied.
     """
-    if not getattr(settings, "USE_X_ACCEL_REDIRECT", True):
-        return HttpResponse(status=204)
-
     uri = request.META.get("HTTP_X_ORIGINAL_URI", "")
     path = _decoded_path(uri)
 
@@ -201,6 +198,8 @@ def media_auth(request):
         return HttpResponse(status=204)
 
     if not user.is_authenticated:
+        return HttpResponse(status=403)
+    if getattr(settings, "USERS_NEEDS_TO_BE_APPROVED", False) and not user.is_superuser and not getattr(user, "is_approved", False):
         return HttpResponse(status=403)
     if owner_id == user.id or is_mediacms_editor(user):
         return HttpResponse(status=204)

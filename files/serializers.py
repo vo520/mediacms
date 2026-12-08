@@ -128,10 +128,7 @@ class SingleMediaSerializer(CategoriesInfoMixin, serializers.ModelSerializer):
         return self.context["request"].build_absolute_uri(obj.get_absolute_url())
 
     def get_is_shared(self, obj):
-        """Check if media has custom permissions or RBAC categories"""
-        custom_permissions = obj.permissions.exists()
-        rbac_categories = obj.category.filter(is_rbac_category=True).exists()
-        return custom_permissions or rbac_categories
+        return obj.is_shared
 
     class Meta:
         model = Media

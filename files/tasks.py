@@ -916,11 +916,14 @@ def save_user_action(user_or_session, friendly_token=None, action="watch", extra
         # same in other actions
 
     elif action == "report":
-        media.reported_times += 1
+        # Anonymous reports reach the moderators but do not build up the count that
+        # hides a media, which only signed-in users may raise
+        if user:
+            media.reported_times += 1
 
-        if media.reported_times >= settings.REPORTED_TIMES_THRESHOLD:
-            media.state = "private"
-        media.save(update_fields=["reported_times", "state", "listable"])
+            if media.reported_times >= settings.REPORTED_TIMES_THRESHOLD:
+                media.state = "private"
+            media.save(update_fields=["reported_times", "state", "listable"])
 
         notify_users(
             friendly_token=media.friendly_token,

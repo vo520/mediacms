@@ -1,7 +1,12 @@
+import os
+
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
 from .models import TinyMCEMedia
+
+ALLOWED_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
 @csrf_exempt
@@ -12,6 +17,8 @@ def upload_image(request):
     if request.method == "POST":
         file_obj = request.FILES.get('file')
         if file_obj:
+            if os.path.splitext(file_obj.name)[1].lower() not in ALLOWED_IMAGE_EXTENSIONS or file_obj.size > MAX_IMAGE_BYTES:
+                return JsonResponse({'error': 'Unsupported image'}, status=400)
             # Create a new TinyMCEMedia instance for the image
             media = TinyMCEMedia(file=file_obj, file_type='image', original_filename=file_obj.name, user=request.user if request.user.is_authenticated else None)
             media.save()

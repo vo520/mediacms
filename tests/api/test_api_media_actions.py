@@ -197,6 +197,14 @@ class MediaActionsAnonymousTest(TestCase):
         Media.objects.filter(pk=self.media.pk).update(state="private")
         self.assertEqual(self.act("like").status_code, 400)
 
+    @override_settings(REPORTED_TIMES_THRESHOLD=10)
+    def test_anonymous_reports_never_take_a_media_off_the_site(self):
+        Media.objects.filter(pk=self.media.pk).update(reported_times=9)
+        self.assertEqual(self.act("report").status_code, 201)
+        self.media.refresh_from_db()
+        self.assertEqual(self.media.reported_times, 9)
+        self.assertEqual(self.media.state, "public")
+
 
 class MediaActionsReportsTest(TestCase):
     def setUp(self):
@@ -251,6 +259,13 @@ class MediaActionsReportsTest(TestCase):
     def test_reset_on_unknown_media_is_rejected(self):
         response = self.client_for(create_account(is_superuser=True)).delete("/api/v1/media/doesnotexist/actions", {"type": "report"}, format="json")
         self.assertEqual(response.status_code, 400)
+
+    def test_reset_brings_back_a_media_hidden_by_reports(self):
+        Media.objects.filter(pk=self.media.pk).update(state="private", listable=False, reported_times=10)
+        response = self.client_for(create_account(is_superuser=True)).delete(actions_url(self.media), {"type": "report"}, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.media.refresh_from_db()
+        self.assertEqual(self.media.state, "public")
 
 
 class VideoChaptersTest(TestCase):

@@ -2,7 +2,7 @@ import uuid
 
 from django.test import Client, TestCase, override_settings
 
-from files.models import Category, Tag
+from files.models import Category, Media, Tag
 from files.tests import create_account
 from rbac.models import RBACGroup, RBACMembership
 
@@ -24,6 +24,38 @@ def logged_in(user):
 
 def titles(response):
     return [c['title'] for c in response.data]
+
+
+class CategoryMediaCountTest(TestCase):
+    def test_a_plain_category_counts_only_public_reviewed_media(self):
+        from files.tests import create_media
+
+        category = Category.objects.create(title='Counted category')
+        published = create_media(make_user(), title='Public one')
+        private = create_media(make_user(), title='Private one')
+        pending = create_media(make_user(), title='Pending one')
+        Media.objects.filter(pk=published.pk).update(state='public', is_reviewed=True)
+        Media.objects.filter(pk=private.pk).update(state='private')
+        Media.objects.filter(pk=pending.pk).update(state='public', is_reviewed=False)
+        for item in (published, private, pending):
+            item.category.add(category)
+
+        category.update_category_media()
+        self.assertEqual(category.media_count, 1)
+
+    def test_an_rbac_category_counts_media_of_any_state(self):
+        from files.tests import create_media
+
+        category = Category.objects.create(title='Counted rbac category', is_rbac_category=True)
+        published = create_media(make_user(), title='Public two')
+        private = create_media(make_user(), title='Private two')
+        Media.objects.filter(pk=published.pk).update(state='public', is_reviewed=True)
+        Media.objects.filter(pk=private.pk).update(state='private')
+        for item in (published, private):
+            item.category.add(category)
+
+        category.update_category_media()
+        self.assertEqual(category.media_count, 2)
 
 
 class CategoryVisibilityTest(TestCase):

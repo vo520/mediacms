@@ -180,6 +180,12 @@ class CategoryAdminFormTest(TestCase):
         self.assertFalse(form.is_valid())
         self.assertIn("rbac_groups", form.errors)
 
+    def test_unknown_group_id_is_reported_without_crashing(self):
+        category = Category.objects.create(title="Stale group choice", is_rbac_category=True)
+        form = CategoryAdminForm(data=category_form_data(category, is_rbac_category="on", rbac_groups=[999999]), instance=category)
+        self.assertFalse(form.is_valid())
+        self.assertIn("rbac_groups", form.errors)
+
     def test_groups_matching_category_identity_provider_are_accepted(self):
         category = Category.objects.create(title="Matched provider", is_rbac_category=True, identity_provider=self.idp)
         form = CategoryAdminForm(data=category_form_data(category, is_rbac_category="on", identity_provider=self.idp.pk, rbac_groups=[self.idp_group.pk]), instance=category)

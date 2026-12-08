@@ -156,12 +156,11 @@ def edit_subtitle(request):
     if not subtitle:
         return HttpResponseRedirect("/")
 
-    if not (is_mediacms_editor(request.user) or request.user.has_contributor_access_to_media(subtitle.media)):
-        return HttpResponseRedirect("/")
-
-    context = {"subtitle": subtitle, "action": action}
-
     if action == "download":
+        # The subtitle file itself is served to members, so the download follows the same rule
+        if not (is_mediacms_editor(request.user) or request.user.has_member_access_to_media(subtitle.media)):
+            return HttpResponseRedirect("/")
+
         response = HttpResponse(subtitle.subtitle_file.read(), content_type="text/vtt")
         filename = subtitle.subtitle_file.name.split("/")[-1]
 
@@ -171,6 +170,11 @@ def edit_subtitle(request):
         response["Content-Disposition"] = f"attachment; filename={filename}"  # noqa
 
         return response
+
+    if not (is_mediacms_editor(request.user) or request.user.has_contributor_access_to_media(subtitle.media)):
+        return HttpResponseRedirect("/")
+
+    context = {"subtitle": subtitle, "action": action}
 
     if request.method == "GET":
         form = EditSubtitleForm(subtitle)
@@ -183,7 +187,10 @@ def edit_subtitle(request):
             subtitle.delete()
             return HttpResponseRedirect(redirect_url)
         form = EditSubtitleForm(subtitle, request.POST)
-        subtitle_text = form.data["subtitle"]
+        if not form.is_valid():
+            context["form"] = form
+            return render(request, "cms/edit_subtitle.html", context)
+        subtitle_text = form.cleaned_data["subtitle"]
         with open(subtitle.subtitle_file.path, "w") as ff:
             ff.write(subtitle_text)
 
@@ -635,14 +642,21 @@ def embed_media(request):
     if not friendly_token:
         return HttpResponseRedirect("/")
 
-    media = Media.objects.values("media_type").filter(friendly_token=friendly_token).first()
+    media = Media.objects.filter(friendly_token=friendly_token).first()
 
     if not media:
         return HttpResponse('This media no longer exists', status=404, content_type='text/plain; charset=utf-8')
 
+    can_view = media.state != "private" or (request.user.is_authenticated and (request.user.has_member_access_to_media(media) or is_mediacms_editor(request.user)))
+    if not can_view:
+        return HttpResponse('You do not have permission to view this media', status=403, content_type='text/plain; charset=utf-8')
+
     context = {}
     context["media"] = friendly_token
-    context["media_type"] = media["media_type"]
+    context["media_type"] = media.media_type
+    # A value that did not come from an LTI launch is not trusted, so a crafted embed URL
+    # cannot point the player's title link at another site.
+    context["PARENT_MEDIA_BASE"] = helpers.json_for_script(helpers.unsign_parent_media_base(request.GET.get("parent_media_base", "").strip()))
     return render(request, "cms/embed.html", context)
 
 

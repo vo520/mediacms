@@ -140,6 +140,21 @@ class EditSubtitlePageTest(SubtitleTestData):
         self.assertTrue(response["Content-Disposition"].endswith(".vtt"))
         self.assertEqual(response.content, VTT)
 
+    def test_a_member_can_download_the_caption_but_not_change_it(self):
+        member = create_account()
+        MediaPermission.objects.create(owner_user=self.video.user, user=member, media=self.video, permission="viewer")
+
+        self.assertEqual(self.open(member, query="&action=download").content, VTT)
+
+        self.assertRedirects(self.open(member), "/", fetch_redirect_response=False)
+        self.assertRedirects(self.open(member, "post", data={"subtitle": "WEBVTT\n"}), "/", fetch_redirect_response=False)
+
+    def test_an_empty_caption_is_not_written(self):
+        response = self.open(self.owner, "post", data={"subtitle": ""})
+        self.assertEqual(response.status_code, 200)
+        with open(self.subtitle.subtitle_file.path) as fp:
+            self.assertEqual(fp.read(), VTT.decode())
+
     def test_other_user_can_neither_read_nor_change_it(self):
         self.assertRedirects(self.open(self.other), "/", fetch_redirect_response=False)
         self.assertRedirects(self.open(self.other, "post", query="&confirm=true"), "/", fetch_redirect_response=False)

@@ -83,7 +83,7 @@ class CategoryAdminForm(forms.ModelForm):
                 cleaned_data['is_rbac_category'] = True
                 # self.add_error('is_rbac_category', ValidationError('This category has RBAC groups assigned. "Is RBAC Category" must be enabled.'))
 
-        for rbac_group in cleaned_data.get('rbac_groups'):
+        for rbac_group in cleaned_data.get('rbac_groups') or []:
             if rbac_group.identity_provider != identity_provider:
                 self.add_error('rbac_groups', ValidationError('Chosen Groups are associated with a different Identity Provider than the one selected here.'))
 

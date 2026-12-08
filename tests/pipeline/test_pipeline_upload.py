@@ -97,6 +97,11 @@ class UploadSingleRequestTest(TestCase):
         with open(media.media_file.path, "rb") as handle:
             self.assertEqual(md5(handle.read()), md5(read_fixture(IMAGE)))
 
+    def test_a_client_supplied_path_does_not_reach_the_media_title(self):
+        media = media_from_response(upload(self.client, read_fixture(IMAGE), "../dir/pipeline_title.png"))
+
+        self.assertEqual(media.title, "pipeline_title.png")
+
     def test_an_upload_counts_as_the_uploaders_first_view(self):
         media = media_from_response(upload(self.client, read_fixture(IMAGE), "pipeline_view.png"))
         self.assertEqual(list(MediaAction.objects.filter(media=media).values_list("user", "action")), [(self.user.id, "watch")])
@@ -318,7 +323,7 @@ class FineUploaderUnitTest(TestCase):
         qquuid = str(uuid.uuid4())
         uploader = BaseFineUploader({"qqfilename": "../dir/my clip (final).png", "qquuid": qquuid})
 
-        self.assertEqual(uploader.original_filename, "../dir/my clip (final).png")
+        self.assertEqual(uploader.original_filename, "my clip (final).png")
         self.assertEqual(uploader.filename, "myclipfinal.png")
         self.assertEqual(uploader.file_path, os.path.join(settings.UPLOAD_DIR, qquuid))
         self.assertFalse(uploader.finished)

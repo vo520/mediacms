@@ -15,7 +15,11 @@ from functools import lru_cache
 
 import filetype
 from django.conf import settings
+from django.contrib.postgres.search import SearchQuery
+from django.core import signing
 from django.utils.safestring import mark_safe
+
+from .stop_words import STOP_WORDS
 
 CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
@@ -176,6 +180,28 @@ def rm_dir(directory):
 
 
 SCRIPT_JSON_ESCAPES = str.maketrans({"<": r"\u003C", ">": r"\u003E", "&": r"\u0026"})
+
+PARENT_MEDIA_BASE_SALT = "files.parent_media_base"
+
+
+def sign_parent_media_base(value):
+    """Sign the LMS media viewer URL handed to an embed, so the embed page can tell a
+    launch-supplied value from one typed into the URL.
+    """
+    return signing.dumps(value, salt=PARENT_MEDIA_BASE_SALT)
+
+
+def unsign_parent_media_base(value):
+    """Return the signed URL, or None when the value was not signed by this portal or is
+    not a web URL, so a link built from it can only ever leave to another site.
+    """
+    try:
+        url = signing.loads(value, salt=PARENT_MEDIA_BASE_SALT)
+    except (signing.BadSignature, AttributeError):
+        return None
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return None
+    return url
 
 
 def json_for_script(value):
@@ -862,6 +888,24 @@ def clean_query(query):
         query = query.replace(char, "")
 
     return query.lower()
+
+
+def prepare_query(query):
+    """Build the SearchQuery for a search box value, or None when nothing searchable is left
+
+    :param query: str - raw text typed by the user
+    :return: SearchQuery or None
+    """
+
+    q_parts = [q_part.rstrip("y") for q_part in clean_query(query).split() if q_part not in STOP_WORDS]
+    if not q_parts:
+        return None
+
+    prepared = SearchQuery(q_parts[0] + ":*", search_type="raw")
+    for part in q_parts[1:]:
+        prepared &= SearchQuery(part + ":*", search_type="raw")
+
+    return prepared
 
 
 def timestamp_to_seconds(timestamp):

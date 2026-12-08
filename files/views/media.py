@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta
 
 from django.conf import settings
-from django.contrib.postgres.search import SearchQuery
 from django.db.models import Count, F, Prefetch, Q, prefetch_related_objects
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
@@ -48,7 +47,6 @@ from ..models import (
     Tag,
 )
 from ..serializers import MediaSearchSerializer, MediaSerializer, SingleMediaSerializer
-from ..stop_words import STOP_WORDS
 from ..tasks import save_user_action
 
 
@@ -70,40 +68,24 @@ class MediaList(APIView):
         responses={200: MediaSerializer(many=True)},
     )
     def _get_media_queryset(self, request, user=None):
-        base_filters = Q(listable=True)
-        if user:
-            base_filters &= Q(user=user)
+        visible = Q(listable=True)
 
-        base_queryset = Media.objects.prefetch_related("user", "tags")
+        if request.user.is_authenticated:
+            if not user:
+                visible |= Q(user=request.user)
+            visible |= Q(permissions__user=request.user)
+            if getattr(settings, 'USE_RBAC', False):
+                visible |= Q(category__in=request.user.get_rbac_categories_as_member())
 
-        if not request.user.is_authenticated:
-            return base_queryset.filter(base_filters)
+        owner = Q(user=user) if user else Q()
 
-        conditions = base_filters
-
-        permission_filter = {'user': request.user}
-        if user:
-            permission_filter['owner_user'] = user
-
-        if MediaPermission.objects.filter(**permission_filter).exists():
-            perm_conditions = Q(permissions__user=request.user)
-            if user:
-                perm_conditions &= Q(user=user)
-            conditions |= perm_conditions
-
-        if getattr(settings, 'USE_RBAC', False):
-            rbac_categories = request.user.get_rbac_categories_as_member()
-            rbac_conditions = Q(category__in=rbac_categories)
-            if user:
-                rbac_conditions &= Q(user=user)
-            conditions |= rbac_conditions
-
-        return base_queryset.filter(conditions).distinct()
+        return Media.objects.prefetch_related("user", "tags").filter(owner & visible).distinct()
 
     def get(self, request, format=None):
         # authenticated users can see:
 
         # All listable media (public access)
+        # Their own media, listable or not
         # Non-listable media they have RBAC access to
         # Non-listable media they have direct permissions for
 
@@ -160,11 +142,13 @@ class MediaList(APIView):
 
         already_sorted = False
         include_sharing_info = False
+        recommended_order = None
         pagination_class = api_settings.DEFAULT_PAGINATION_CLASS
 
         if show_param == "recommended":
             pagination_class = FastPaginationWithoutCount
-            media = show_recommended_media(request, limit=50)
+            recommended_order = [m.pk for m in show_recommended_media(request, limit=50)]
+            media = Media.objects.filter(pk__in=recommended_order)
             already_sorted = True
         elif show_param == "featured":
             media = Media.objects.filter(listable=True, featured=True).prefetch_related("user", "tags")
@@ -209,24 +193,15 @@ class MediaList(APIView):
                     include_sharing_info = True
             else:
                 media = self._get_media_queryset(request, user)
-                already_sorted = True
 
         else:
             if is_mediacms_editor(self.request.user):
                 media = Media.objects.prefetch_related("user", "tags")
             else:
                 media = self._get_media_queryset(request)
-                already_sorted = True
 
         if query:
-            query = helpers.clean_query(query)
-            q_parts = [q_part.rstrip("y") for q_part in query.split() if q_part not in STOP_WORDS]
-            if q_parts:
-                query = SearchQuery(q_parts[0] + ":*", search_type="raw")
-                for part in q_parts[1:]:
-                    query &= SearchQuery(part + ":*", search_type="raw")
-            else:
-                query = None
+            query = helpers.prepare_query(query)
         if query:
             media = media.filter(search=query)
 
@@ -266,7 +241,12 @@ class MediaList(APIView):
         if not already_sorted:
             media = media.order_by(f"{ordering}{sort_by}")
 
-        media = media[:1000]
+        if recommended_order is not None:
+            # The curated feed is shuffled in memory, an order the database cannot reproduce
+            rank = {pk: index for index, pk in enumerate(recommended_order)}
+            media = sorted(media.prefetch_related("user"), key=lambda item: rank[item.pk])[:1000]
+        else:
+            media = media[:1000]
 
         paginator = pagination_class()
 
@@ -427,7 +407,17 @@ class MediaBulkUserActions(APIView):
         if not media_ids:
             return Response({"detail": "media_ids is required"}, status=status.HTTP_400_BAD_REQUEST)
 
-        media = Media.objects.filter(user=request.user, friendly_token__in=media_ids)
+        editable = Q(user=request.user) | Q(permissions__user=request.user, permissions__permission__in=("editor", "owner"))
+        if getattr(settings, 'USE_RBAC', False):
+            editable |= Q(category__in=request.user.get_rbac_categories_as_contributor())
+
+        selected = Media.objects.filter(friendly_token__in=media_ids).filter(editable).values("pk")
+        media = Media.objects.filter(pk__in=selected)
+
+        # Deleting media, moving it to another owner or copying it changes who owns it,
+        # which is the owner's call even where editing is shared
+        if action in ("delete_media", "change_owner", "copy_media", "set_ownership", "remove_ownership"):
+            media = media.filter(user=request.user)
 
         if not media:
             return Response({"detail": "No matching media found"}, status=status.HTTP_400_BAD_REQUEST)
@@ -512,17 +502,13 @@ class MediaBulkUserActions(APIView):
 
             for m in media:
                 m.state = state
-                if m.state == "public" and m.encoding_status == "success" and m.is_reviewed is True:
-                    m.listable = True
-                else:
-                    m.listable = False
-
                 m.save(update_fields=["state", "listable"])
 
             remove_sharing = request.data.get('remove_sharing', False)
 
             if remove_sharing:
                 MediaPermission.objects.filter(media__in=media).delete()
+                EmbedMediaCourse.objects.filter(media__in=media).delete()
                 for m in media:
                     rbac_cats = m.category.filter(is_rbac_category=True)
                     if rbac_cats.exists():
@@ -709,8 +695,13 @@ class MediaBulkUserActions(APIView):
                     if m.category.filter(uid=category.uid).exists():
                         m.category.remove(category)
                         removed_count += 1
-                    EmbedMediaCourse.objects.filter(media=m, category=category).delete()
-                    if not m.category.filter(is_rbac_category=True).exists() and not m.permissions.exclude(user=m.user).exists():
+                    if EmbedMediaCourse.objects.filter(media=m, category=category).delete()[0]:
+                        # LTI viewers opened this media through the course, so the permission goes with the
+                        # embed record, unless another course still shares the same media with them.
+                        other_courses = Category.objects.filter(is_rbac_category=True).filter(Q(media=m) | Q(embedded_media__media=m)).exclude(pk=category.pk)
+                        still_enrolled = User.objects.filter(rbac_groups__in=other_courses.values("rbac_groups"))
+                        MediaPermission.objects.filter(media=m, source=MediaPermission.SOURCE_LTI_EMBED).exclude(user__in=still_enrolled).delete()
+                    if m.user_id == request.user.id and not m.category.filter(is_rbac_category=True).exists() and not m.permissions.exclude(user=m.user).exists():
                         m.permissions.filter(user=m.user).delete()
 
             return Response({"detail": f"Removed {removed_count} media items from {categories.count()} categories"})
@@ -772,7 +763,6 @@ class MediaBulkUserActions(APIView):
             return Response({"detail": "No contributor access to specified categories"}, status=status.HTTP_403_FORBIDDEN)
 
         has_media = bool(media_ids)
-        selected_media = Media.objects.filter(user=request.user, friendly_token__in=media_ids) if has_media else Media.objects.none()
 
         for category in valid_categories:
             # All users who are members of any group linked to this category
@@ -780,43 +770,33 @@ class MediaBulkUserActions(APIView):
 
             # Get media explicitly embedded into this course via LTI
             embed_qs = EmbedMediaCourse.objects.filter(category=category)
-            embedded_media_ids = list(embed_qs.values_list('media_id', flat=True))
 
             all_course_media = Media.objects.filter(category=category)
 
-            if has_media:
-                selected_embedded = embed_qs.filter(media__in=selected_media)
-                selected_embedded_media_ids = list(selected_embedded.values_list('media_id', flat=True))
-                if remove_permissions:
-                    MediaPermission.objects.filter(media__in=selected_media, user__in=group_users).exclude(user=F('media__user')).delete()
-                    MediaPermission.objects.filter(media_id__in=selected_embedded_media_ids).exclude(user=F('media__user')).delete()
-                if remove_comments:
-                    Comment.objects.filter(media__in=selected_media).delete()
+            # Only the requester's own media loses its permissions and comments. Media
+            # owned by other users is only taken out of the course.
+            own_media_ids = list(all_course_media.filter(user=request.user).values_list("pk", flat=True))
+            own_media_ids += list(embed_qs.filter(media__user=request.user).values_list("media_id", flat=True))
+            own_media = Media.objects.filter(pk__in=own_media_ids)
+            if has_media and not apply_to_all:
+                own_media = own_media.filter(friendly_token__in=media_ids)
 
-                if apply_to_all:
-                    other_course_media = all_course_media.exclude(friendly_token__in=media_ids)
-                    other_embedded = embed_qs.exclude(media__in=selected_media)
-                    other_embedded_media_ids = list(other_embedded.values_list('media_id', flat=True))
-                    if remove_permissions:
-                        MediaPermission.objects.filter(media__in=other_course_media, user__in=group_users).exclude(user=F('media__user')).delete()
-                        MediaPermission.objects.filter(media_id__in=other_embedded_media_ids).exclude(user=F('media__user')).delete()
-                    if remove_comments:
-                        Comment.objects.filter(media__in=other_course_media).delete()
-                    for m in other_course_media:
-                        m.category.remove(category)
+            if remove_permissions:
+                MediaPermission.objects.filter(media__in=own_media, user__in=group_users).exclude(user=F('media__user')).delete()
+            if remove_comments:
+                Comment.objects.filter(media__in=own_media).delete()
 
-                for m in selected_media:
-                    m.category.remove(category)
+            if has_media and not apply_to_all:
+                to_remove = all_course_media.filter(friendly_token__in=media_ids)
             else:
-                if remove_permissions:
-                    MediaPermission.objects.filter(media__in=all_course_media, user__in=group_users).exclude(user=F('media__user')).delete()
-                    MediaPermission.objects.filter(media_id__in=embedded_media_ids).exclude(user=F('media__user')).delete()
-                if remove_comments:
-                    Comment.objects.filter(media__in=all_course_media).delete()
-                    if embedded_media_ids:
-                        Comment.objects.filter(media_id__in=embedded_media_ids).delete()
-                for m in all_course_media:
-                    m.category.remove(category)
+                to_remove = all_course_media
+
+            to_remove = list(to_remove)
+            for m in to_remove:
+                m.category.remove(category)
+
+            # Embedded media is tracked by EmbedMediaCourse instead of the m2m, so it has to be dropped here too.
+            EmbedMediaCourse.objects.filter(category=category, media__in=to_remove).delete()
 
         return Response({"detail": "Course cleanup completed successfully"})
 
@@ -859,9 +839,8 @@ class MediaDetail(APIView):
             media = Media.objects.select_related("user").prefetch_related("encodings__profile").get(friendly_token=friendly_token)
 
             if media.state == "private":
-                if self.request.user.has_member_access_to_media(media) or is_mediacms_editor(self.request.user):
-                    pass
-                else:
+                user = self.request.user
+                if not (user.is_authenticated and (user.has_member_access_to_media(media) or is_mediacms_editor(user))):
                     return Response(
                         {"detail": "media is private"},
                         status=status.HTTP_401_UNAUTHORIZED,
@@ -872,7 +851,7 @@ class MediaDetail(APIView):
             return media
         except PermissionDenied:
             return Response({"detail": "bad permissions"}, status=status.HTTP_401_UNAUTHORIZED)
-        except BaseException:
+        except Media.DoesNotExist:
             return Response(
                 {"detail": "media file does not exist"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1048,7 +1027,7 @@ class MediaActions(APIView):
             return media
         except PermissionDenied:
             return Response({"detail": "bad permissions"}, status=status.HTTP_400_BAD_REQUEST)
-        except BaseException:
+        except Media.DoesNotExist:
             return Response(
                 {"detail": "media file does not exist"},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -1132,7 +1111,13 @@ class MediaActions(APIView):
             if action == "report":  # delete reported actions
                 MediaAction.objects.filter(media=media, action="report").delete()
                 media.reported_times = 0
-                media.save(update_fields=["reported_times"])
+                update_fields = ["reported_times"]
+                if media.state == "private":
+                    # Hidden by the report threshold, so put it back where its owner's
+                    # workflow would place it
+                    media.state = helpers.get_default_state(user=media.user)
+                    update_fields.extend(["state", "listable"])
+                media.save(update_fields=update_fields)
                 return Response(
                     {"detail": "reset reported times counter"},
                     status=status.HTTP_201_CREATED,
@@ -1213,15 +1198,7 @@ class MediaSearch(APIView):
         media = Media.objects.filter(basic_query).distinct()
 
         if query:
-            # move this processing to a prepare_query function
-            query = helpers.clean_query(query)
-            q_parts = [q_part.rstrip("y") for q_part in query.split() if q_part not in STOP_WORDS]
-            if q_parts:
-                query = SearchQuery(q_parts[0] + ":*", search_type="raw")
-                for part in q_parts[1:]:
-                    query &= SearchQuery(part + ":*", search_type="raw")
-            else:
-                query = None
+            query = helpers.prepare_query(query)
         if query:
             media = media.filter(search=query)
 

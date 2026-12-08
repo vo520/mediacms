@@ -342,7 +342,7 @@ class SubtitleForm(forms.ModelForm):
 
 
 class EditSubtitleForm(forms.Form):
-    subtitle = forms.CharField(widget=forms.Textarea, required=True)
+    subtitle = forms.CharField(widget=forms.Textarea, required=True, strip=False)
 
     def __init__(self, subtitle, *args, **kwargs):
         super(EditSubtitleForm, self).__init__(*args, **kwargs)

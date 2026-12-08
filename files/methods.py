@@ -159,7 +159,7 @@ def get_next_state(user, current_state, next_state):
     """
 
     if next_state not in ["public", "private", "unlisted"]:
-        next_state = settings.PORTAL_WORKFLOW  # get default state
+        next_state = helpers.get_default_state(user)
 
     if is_mediacms_editor(user):
         # allow any transition
@@ -214,7 +214,8 @@ Media becomes private if it gets reported %s times\n
             title = f"[{settings.PORTAL_NAME}] - Media was reported"
             d = {}
             d["title"] = title
-            d["msg"] = msg
+            # The reason stays with the moderators, it may identify whoever wrote it
+            d["msg"] = "Your media %s was reported and will be reviewed by the moderators.\n" % (media_url)
             d["to"] = [media.user.email]
             notify_items.append(d)
 

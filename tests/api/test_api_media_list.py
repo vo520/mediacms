@@ -37,6 +37,10 @@ class MediaListVisibilityTest(TestCase):
         self.client.force_login(self.other)
         self.assertEqual(set(titles(self.client.get(MEDIA_LIST_URL))), {"vis public"})
 
+    def test_own_non_listable_media_is_listed_for_its_owner(self):
+        self.client.force_login(self.owner)
+        self.assertEqual(set(titles(self.client.get(MEDIA_LIST_URL))), {"vis public", "vis unlisted", "vis private", "vis unreviewed"})
+
     def test_media_shared_with_user_is_listed_for_that_user_only(self):
         MediaPermission.objects.create(owner_user=self.owner, user=self.other, media=self.private, permission="viewer")
         self.client.force_login(self.other)
@@ -87,6 +91,12 @@ class MediaListVisibilityTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("count", response.data)
         self.assertEqual(titles(response), ["vis public"])
+
+    def test_recommended_listing_honours_the_other_filters(self):
+        create_media(self.owner, title="vis recommended zebra", state="public")
+        self.assertEqual(titles(self.client.get(MEDIA_LIST_URL, {"show": "recommended", "q": "zebra"})), ["vis recommended zebra"])
+        self.assertEqual(titles(self.client.get(MEDIA_LIST_URL, {"show": "recommended", "t": "missing-tag"})), [])
+        self.assertEqual(titles(self.client.get(MEDIA_LIST_URL, {"show": "recommended", "media_type": "audio"})), [])
 
     def test_latest_listing_behaves_like_the_default_listing(self):
         self.assertEqual(titles(self.client.get(MEDIA_LIST_URL, {"show": "latest"})), ["vis public"])
@@ -231,6 +241,13 @@ class MediaListFilteringTest(TestCase):
     def test_sort_applies_to_own_author_listing(self):
         self.client.force_login(self.user)
         self.assertEqual(self.get_titles(author=self.user.username, sort_by="views_asc"), ["Cherry video", "Banana image", "Apple image"])
+
+    def test_sort_applies_to_the_public_listing(self):
+        self.assertEqual(self.get_titles(sort_by="likes_asc"), ["Banana image", "Cherry video", "Apple image"])
+        self.assertEqual(self.get_titles(sort_by="views_desc"), ["Apple image", "Banana image", "Cherry video"])
+
+    def test_sort_applies_to_the_listing_of_another_user(self):
+        self.assertEqual(self.get_titles(author=self.user.username, sort_by="likes_asc"), ["Banana image", "Cherry video", "Apple image"])
 
     def test_unknown_sort_falls_back_to_add_date(self):
         self.client.force_login(self.editor)

@@ -13,6 +13,19 @@ class TestUserLogin(TestCase):
         self.password = 'this_is_a_fake_password'
         self.user = create_account(password=self.password)
 
+    def test_failed_logins_are_rate_limited(self):
+        from django.test import override_settings
+
+        client = Client()
+        username = 'bruteforced-user'
+        with override_settings(LOGIN_FAIL_LIMIT=3):
+            for _ in range(3):
+                response = client.post(API_V1_LOGIN_URL, {'username': username, 'password': 'wrong'})
+                self.assertEqual(response.status_code, 400)
+
+            response = client.post(API_V1_LOGIN_URL, {'username': username, 'password': 'wrong'})
+            self.assertEqual(response.status_code, 429)
+
     def test_login_endpoint(self):
         client = Client()
         response = client.get(API_V1_LOGIN_URL)

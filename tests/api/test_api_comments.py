@@ -269,6 +269,13 @@ class MediaCommentDeleteTest(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data['detail'], 'comment does not exist')
 
+    def test_a_comment_cannot_be_deleted_through_another_media(self):
+        other_media = create_media(self.media_owner, state='public')
+        response = logged_in(self.author).delete(media_comments_url(other_media, self.comment.uid))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['detail'], 'comment does not exist')
+        self.assertTrue(Comment.objects.filter(pk=self.comment.pk).exists())
+
     def test_delete_without_comment_uid_does_nothing(self):
         response = logged_in(self.author).delete(media_comments_url(self.media))
         self.assertEqual(response.status_code, 204)

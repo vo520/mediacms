@@ -90,11 +90,11 @@ class CategoryAndUserCountTests(TestCase):
         category.refresh_from_db()
         self.assertEqual(category.media_count, 2)
 
-    def test_category_count_includes_non_listable_media(self):
-        category = Category.objects.create(title="All media counted")
-        create_media(self.user, title="hidden counted", state="private", category=[category])
+    def test_category_count_ignores_media_the_public_listing_hides(self):
+        category = Category.objects.create(title="Only public counted")
+        create_media(self.user, title="hidden not counted", state="private", category=[category])
         category.refresh_from_db()
-        self.assertEqual(category.media_count, 1)
+        self.assertEqual(category.media_count, 0)
 
     def test_tag_count_includes_only_public_reviewed_media(self):
         tag = Tag.objects.create(title="countedtag")
@@ -140,7 +140,7 @@ class CategoryModelTests(TestCase):
         category = Category.objects.create(title="Only unlisted")
         create_media(self.user, title="unlisted only", state="unlisted", category=[category])
         category.refresh_from_db()
-        self.assertEqual(category.media_count, 1)
+        self.assertEqual(category.media_count, 0)
         self.assertEqual(category.thumbnail_url, static(DEFAULT_CATEGORY_THUMBNAIL))
 
     def test_explicit_listings_thumbnail_wins_over_media(self):

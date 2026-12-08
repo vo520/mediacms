@@ -161,8 +161,10 @@ class BulkSetStateTest(BulkActionsTestCase):
         plain = Category.objects.create(title="bulk state plain")
         self.first.category.add(rbac, plain)
         MediaPermission.objects.create(owner_user=self.owner, user=self.other, media=self.first, permission="viewer")
+        EmbedMediaCourse.objects.create(media=self.first, category=rbac)
         self.bulk("set_state", state="private", remove_sharing=True)
         self.assertFalse(MediaPermission.objects.filter(media=self.first).exists())
+        self.assertFalse(EmbedMediaCourse.objects.filter(media=self.first).exists())
         self.assertEqual(list(self.first.category.values_list("title", flat=True)), ["bulk state plain"])
 
     def test_sharing_is_kept_by_default(self):
@@ -312,6 +314,35 @@ class BulkCategoryAndTagActionsTest(BulkActionsTestCase):
         self.bulk("remove_from_category", category_uids=[self.rbac_category.uid], media_ids=[self.first.friendly_token])
         self.assertEqual(MediaPermission.objects.filter(media=self.first).count(), 2)
 
+    def test_remove_from_rbac_category_revokes_lti_embed_permissions(self):
+        self.make_contributor()
+        student = create_account(name="Bulk Student")
+        RBACMembership.objects.create(user=student, rbac_group=self.group, role="member")
+        self.first.category.add(self.rbac_category)
+        EmbedMediaCourse.objects.create(media=self.first, category=self.rbac_category)
+        MediaPermission.objects.create(owner_user=self.owner, user=student, media=self.first, permission="viewer", source=MediaPermission.SOURCE_LTI_EMBED)
+        self.bulk("remove_from_category", category_uids=[self.rbac_category.uid], media_ids=[self.first.friendly_token])
+        self.assertFalse(MediaPermission.objects.filter(media=self.first, user=student).exists())
+
+    def test_lti_embed_permission_survives_while_media_stays_in_another_course(self):
+        self.make_contributor()
+        student = create_account(name="Bulk Student")
+        RBACMembership.objects.create(user=student, rbac_group=self.group, role="member")
+        other_course = Category.objects.create(title="bulk other course", is_rbac_category=True)
+        other_group = RBACGroup.objects.create(name="bulk other group")
+        other_group.categories.add(other_course)
+        RBACMembership.objects.create(user=student, rbac_group=other_group, role="member")
+        self.first.category.add(self.rbac_category)
+        EmbedMediaCourse.objects.create(media=self.first, category=self.rbac_category)
+        EmbedMediaCourse.objects.create(media=self.first, category=other_course)
+        MediaPermission.objects.create(owner_user=self.owner, user=student, media=self.first, permission="viewer", source=MediaPermission.SOURCE_LTI_EMBED)
+
+        self.bulk("remove_from_category", category_uids=[self.rbac_category.uid], media_ids=[self.first.friendly_token])
+
+        self.assertTrue(MediaPermission.objects.filter(media=self.first, user=student).exists())
+        self.assertFalse(EmbedMediaCourse.objects.filter(media=self.first, category=self.rbac_category).exists())
+        self.assertTrue(EmbedMediaCourse.objects.filter(media=self.first, category=other_course).exists())
+
     def test_category_membership_includes_shared_and_embedded_categories(self):
         partial = Category.objects.create(title="bulk partial category")
         self.first.category.add(self.category, partial)
@@ -369,18 +400,22 @@ class BulkCourseCleanupTest(BulkActionsTestCase):
         self.assertTrue(self.first.category.filter(pk=self.course.pk).exists())
 
     def test_cleanup_of_whole_course_removes_media_and_optionally_permissions_and_comments(self):
+        response = self.cleanup([], remove_permissions=True, remove_comments=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(Media.objects.filter(category=self.course).exists())
+        self.assertFalse(MediaPermission.objects.filter(user=self.student).exists())
+        self.assertEqual(MediaPermission.objects.filter(user=self.outsider).count(), 2)
+        self.assertFalse(Comment.objects.exists())
+
+    def test_cleanup_keeps_other_owners_media_shared_and_commented(self):
         embedded = create_media(self.other, title="embedded elsewhere", state="private")
         EmbedMediaCourse.objects.create(media=embedded, category=self.course)
         MediaPermission.objects.create(owner_user=self.other, user=self.student, media=embedded, permission="viewer")
         Comment.objects.create(user=self.student, media=embedded, text="embedded comment")
 
-        response = self.cleanup([], remove_permissions=True, remove_comments=True)
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(Media.objects.filter(category=self.course).exists())
-        self.assertFalse(MediaPermission.objects.filter(user=self.student).exists())
-        self.assertFalse(MediaPermission.objects.filter(media=embedded).exists())
-        self.assertEqual(MediaPermission.objects.filter(user=self.outsider).count(), 2)
-        self.assertFalse(Comment.objects.exists())
+        self.assertEqual(self.cleanup([], remove_permissions=True, remove_comments=True).status_code, 200)
+        self.assertTrue(MediaPermission.objects.filter(media=embedded, user=self.student).exists())
+        self.assertTrue(Comment.objects.filter(media=embedded).exists())
 
     def test_cleanup_without_flags_keeps_permissions_and_comments(self):
         self.cleanup([])
@@ -395,11 +430,68 @@ class BulkCourseCleanupTest(BulkActionsTestCase):
         self.assertEqual(list(MediaPermission.objects.filter(user=self.student).values_list("media", flat=True)), [self.second.pk])
         self.assertEqual(list(Comment.objects.values_list("media", flat=True)), [self.second.pk])
 
+    def test_cleanup_drops_the_embed_records_of_the_removed_media(self):
+        EmbedMediaCourse.objects.create(media=self.first, category=self.course)
+        EmbedMediaCourse.objects.create(media=self.second, category=self.course)
+        self.cleanup([self.first.friendly_token])
+        self.assertFalse(EmbedMediaCourse.objects.filter(media=self.first).exists())
+        self.assertTrue(EmbedMediaCourse.objects.filter(media=self.second, category=self.course).exists())
+        self.cleanup([])
+        self.assertFalse(EmbedMediaCourse.objects.exists())
+
     def test_cleanup_of_selected_media_applied_to_all(self):
         third = create_media(self.other, title="other course media", state="private", category=[self.course])
         MediaPermission.objects.create(owner_user=self.other, user=self.student, media=third, permission="viewer")
         Comment.objects.create(user=self.student, media=third, text="third comment")
         self.cleanup([self.first.friendly_token], remove_permissions=True, remove_comments=True, apply_to_all=True)
         self.assertFalse(Media.objects.filter(category=self.course).exists())
-        self.assertFalse(MediaPermission.objects.filter(user=self.student).exists())
-        self.assertFalse(Comment.objects.exists())
+        self.assertEqual(list(MediaPermission.objects.filter(user=self.student).values_list("media", flat=True)), [third.pk])
+        self.assertEqual(list(Comment.objects.values_list("media", flat=True)), [third.pk])
+
+
+class BulkCollaboratorActionsTest(BulkActionsTestCase):
+    def setUp(self):
+        super().setUp()
+        MediaPermission.objects.create(owner_user=self.other, user=self.owner, media=self.foreign, permission="editor")
+
+    def test_a_shared_editor_can_toggle_comments(self):
+        response = self.bulk("enable_comments", media_ids=[self.foreign.friendly_token])
+        self.assertEqual(response.status_code, 200)
+        self.foreign.refresh_from_db()
+        self.assertTrue(self.foreign.enable_comments)
+
+    def test_a_shared_editor_cannot_delete_or_reassign_the_media(self):
+        self.assert_rejected(self.bulk("delete_media", media_ids=[self.foreign.friendly_token]), "No matching media found")
+        self.assert_rejected(self.bulk("change_owner", media_ids=[self.foreign.friendly_token], owner=self.owner.username), "No matching media found")
+        self.assertTrue(Media.objects.filter(pk=self.foreign.pk).exists())
+        self.foreign.refresh_from_db()
+        self.assertEqual(self.foreign.user, self.other)
+
+    def test_a_shared_viewer_cannot_bulk_edit(self):
+        MediaPermission.objects.filter(user=self.owner, media=self.foreign).update(permission="viewer")
+        self.assert_rejected(self.bulk("enable_comments", media_ids=[self.foreign.friendly_token]), "No matching media found")
+
+    def test_an_rbac_contributor_can_bulk_edit_media_of_the_category(self):
+        category = Category.objects.create(title="collab category", is_rbac_category=True)
+        group = RBACGroup.objects.create(name="collab group")
+        group.categories.add(category)
+        RBACMembership.objects.create(user=self.owner, rbac_group=group, role="contributor")
+        self.foreign.category.add(category)
+        response = self.bulk("disable_comments", media_ids=[self.foreign.friendly_token])
+        self.assertEqual(response.status_code, 200)
+        self.foreign.refresh_from_db()
+        self.assertFalse(self.foreign.enable_comments)
+
+    @override_settings(USE_RBAC=True)
+    def test_removing_a_category_keeps_the_owners_own_permission_row(self):
+        category = Category.objects.create(title="plain category")
+        self.foreign.category.add(category)
+        group = RBACGroup.objects.create(name="course group")
+        group.categories.add(category)
+        RBACMembership.objects.create(user=self.owner, rbac_group=group, role="contributor")
+        MediaPermission.objects.filter(user=self.owner, media=self.foreign).delete()
+        MediaPermission.objects.create(owner_user=self.other, user=self.other, media=self.foreign, permission="owner")
+
+        response = self.bulk("remove_from_category", media_ids=[self.foreign.friendly_token], category_uids=[str(category.uid)])
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(MediaPermission.objects.filter(user=self.other, media=self.foreign).exists())

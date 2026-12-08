@@ -148,14 +148,26 @@ class CustomChaptersOverlay extends Component {
 
         const chapterTitle = document.createElement('div');
         chapterTitle.className = 'chapter-title';
-        chapterTitle.innerHTML = `
-            <h3><a href="#">${this.seriesTitle}</a></h3>
-            <p><a href="#">${this.channelName}</a> <span>1 / ${this.chaptersData.length}</span></p>
-        `;
+
+        const heading = document.createElement('h3');
+        const headingLink = document.createElement('a');
+        headingLink.href = '#';
+        headingLink.textContent = this.seriesTitle;
+        heading.appendChild(headingLink);
+
+        const subtitle = document.createElement('p');
+        const subtitleLink = document.createElement('a');
+        subtitleLink.href = '#';
+        subtitleLink.textContent = this.channelName;
+        const counter = document.createElement('span');
+        counter.textContent = `1 / ${this.chaptersData.length}`;
+        subtitle.append(subtitleLink, ' ', counter);
+        chapterTitle.append(heading, subtitle);
+
         playlistTitle.appendChild(chapterTitle);
 
         // Store reference to the current chapter span for dynamic updates
-        this.currentChapterSpan = chapterTitle.querySelector('span');
+        this.currentChapterSpan = counter;
 
         const chapterClose = document.createElement('div');
         chapterClose.className = 'chapter-close';

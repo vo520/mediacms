@@ -5,9 +5,12 @@ import re
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
 from allauth.socialaccount.models import SocialApp
 from allauth.socialaccount.signals import social_account_updated
+from django.conf import settings
 from django.core.files.base import ContentFile
+from django.db.models import Q
 from django.dispatch import receiver
 
+from files.models import MediaPermission
 from identity_providers.models import IdentityProviderUserLog
 from rbac.models import RBACGroup, RBACMembership
 
@@ -53,6 +56,11 @@ def social_account_updated(sender, request, sociallogin, **kwargs):
 
 def perform_user_actions(user, social_account, common_fields=None):
     # common_fields is data already mapped to the attributes we want
+    if settings.USERS_NEEDS_TO_BE_APPROVED and not user.is_approved:
+        # The identity provider authenticated the account, so it does not wait for approval
+        user.is_approved = True
+        user.save(update_fields=["is_approved"])
+
     if common_fields:
         # check the following fields, if they are updated from the IDP side, update
         # the user object too
@@ -81,14 +89,21 @@ def perform_user_actions(user, social_account, common_fields=None):
     return user
 
 
+MAX_USER_LOGO_BYTES = 512 * 1024
+IMAGE_SIGNATURES = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")
+
+
 def add_user_logo(user, extra_data, saml_configuration=None):
     # use the attribute name configured in the SAML Configuration, falling
     # back to "jpegPhoto" when it is left empty
     logo_key = (saml_configuration.user_logo if saml_configuration and saml_configuration.user_logo else None) or "jpegPhoto"
     try:
         if extra_data.get(logo_key) and user.logo.name in ["userlogos/user.jpg", "", None]:
-            base64_string = extra_data.get(logo_key)[0]
-            image_data = base64.b64decode(base64_string)
+            image_data = base64.b64decode(extra_data.get(logo_key)[0])
+            # the identity provider is not trusted to keep avatars small or to send images at all
+            if len(image_data) > MAX_USER_LOGO_BYTES or not image_data.startswith(IMAGE_SIGNATURES):
+                logging.warning("saml: skipped a user logo of %s bytes", len(image_data))
+                return True
             image_content = ContentFile(image_data)
             user.logo.save('user.jpg', image_content, save=True)
     except Exception as e:
@@ -120,6 +135,7 @@ def handle_role_mapping(user, extra_data, social_app, saml_configuration):
         # populate global role
         global_role = social_app.global_roles.filter(name=role).first()
         if global_role:
+            logging.info("saml: user %s global role set to %s", user.username, global_role.map_to)
             user.set_role_from_mapping(global_role.map_to)
 
         group_role = social_app.group_roles.filter(name=role).first()
@@ -133,21 +149,26 @@ def handle_role_mapping(user, extra_data, social_app, saml_configuration):
     role = role if role in ['member', 'contributor', 'manager'] else 'member'
 
     for rbac_group in rbac_groups:
-        membership = RBACMembership.objects.filter(user=user, rbac_group=rbac_group).first()
-        if membership and role != membership.role:
-            membership.role = role
-            membership.save(update_fields=["role"])
-        if not membership:
-            try:
-                # use role from early above
-                membership = RBACMembership.objects.create(user=user, rbac_group=rbac_group, role=role)
-            except Exception as e:
-                logging.error(e)
+        memberships = list(RBACMembership.objects.filter(user=user, rbac_group=rbac_group))
+        stale = [membership for membership in memberships if membership.role != role]
+        if stale:
+            logging.info("saml: user %s role in %s changed from %s to %s", user.username, rbac_group.name, ", ".join(sorted({membership.role for membership in stale})), role)
+        try:
+            RBACMembership.objects.filter(pk__in=[membership.pk for membership in stale]).delete()
+            if not any(membership.role == role for membership in memberships):
+                RBACMembership.objects.create(user=user, rbac_group=rbac_group, role=role)
+        except Exception as e:
+            logging.error(e)
     # if remove_from_groups setting is True and user is part of groups for this
     # social app that are not included anymore on the response, then remove user from group
     if saml_configuration.remove_from_groups:
         for group in user.rbac_groups.filter(identity_provider=social_app):
             if group not in rbac_groups:
+                logging.info("saml: user %s removed from %s", user.username, group.name)
+                # The viewer permissions opened through the course go with the membership, otherwise they outlive it.
+                # Media shared into a course is tracked by EmbedMediaCourse, not by the Media.category m2m.
+                courses = group.categories.all()
+                MediaPermission.objects.filter(user=user, source=MediaPermission.SOURCE_LTI_EMBED).filter(Q(media__category__in=courses) | Q(media__embed_courses__category__in=courses)).delete()
                 group.members.remove(user)
 
     return True

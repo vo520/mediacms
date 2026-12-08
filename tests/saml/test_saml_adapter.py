@@ -7,7 +7,8 @@ from allauth.socialaccount.signals import social_account_updated
 from django.contrib.sessions.backends.db import SessionStore
 from django.test import RequestFactory, TestCase
 
-from files.tests import create_account, fixture_path
+from files.models import Category, EmbedMediaCourse, MediaPermission
+from files.tests import create_account, create_media, fixture_path
 from identity_providers.models import (
     IdentityProviderGlobalRole,
     IdentityProviderGroupRole,
@@ -257,6 +258,14 @@ class HandleRoleMappingTest(TestCase):
         handle_role_mapping(self.user, {"isMemberOf": ["physics"], "affiliation": ["contributor"]}, self.social_app, self.configuration)
         self.assertEqual(self.roles(), {("physics", PROVIDER_ID, "contributor")})
 
+    def test_a_second_role_row_does_not_survive_a_downgrade(self):
+        RBACMembership.objects.create(user=self.user, rbac_group=self.physics, role="member")
+        RBACMembership.objects.create(user=self.user, rbac_group=self.physics, role="manager")
+
+        handle_role_mapping(self.user, {"isMemberOf": ["physics"], "affiliation": ["member"]}, self.social_app, self.configuration)
+
+        self.assertEqual(self.roles(), {("physics", PROVIDER_ID, "member")})
+
     def test_groups_missing_from_response_are_kept_by_default(self):
         RBACMembership.objects.create(user=self.user, rbac_group=self.maths, role="member")
         handle_role_mapping(self.user, {"isMemberOf": ["physics"]}, self.social_app, self.configuration)
@@ -269,6 +278,34 @@ class HandleRoleMappingTest(TestCase):
         RBACMembership.objects.create(user=self.user, rbac_group=self.foreign, role="member")
         handle_role_mapping(self.user, {"isMemberOf": ["physics"]}, self.social_app, self.configuration)
         self.assertEqual(self.roles(), {("physics", PROVIDER_ID, "member"), ("physics", "adapter-other-idp", "member")})
+
+    def test_removal_drops_the_permissions_the_group_granted(self):
+        self.configuration.remove_from_groups = True
+        self.configuration.save()
+        RBACMembership.objects.create(user=self.user, rbac_group=self.maths, role="member")
+        category = Category.objects.create(title="Maths course", is_rbac_category=True)
+        self.maths.categories.add(category)
+        media = create_media(self.user, title="maths lecture")
+        media.category.add(category)
+        granted = MediaPermission.objects.create(owner_user=self.user, user=self.user, media=media, permission="viewer", source=MediaPermission.SOURCE_LTI_EMBED)
+
+        handle_role_mapping(self.user, {"isMemberOf": ["physics"]}, self.social_app, self.configuration)
+
+        self.assertFalse(MediaPermission.objects.filter(pk=granted.pk).exists())
+
+    def test_removal_drops_the_permissions_of_media_embedded_in_the_group_course(self):
+        self.configuration.remove_from_groups = True
+        self.configuration.save()
+        RBACMembership.objects.create(user=self.user, rbac_group=self.maths, role="member")
+        category = Category.objects.create(title="Maths course", is_rbac_category=True)
+        self.maths.categories.add(category)
+        media = create_media(self.user, title="embedded maths lecture")
+        EmbedMediaCourse.objects.create(media=media, category=category)
+        granted = MediaPermission.objects.create(owner_user=self.user, user=self.user, media=media, permission="viewer", source=MediaPermission.SOURCE_LTI_EMBED)
+
+        handle_role_mapping(self.user, {"isMemberOf": ["physics"]}, self.social_app, self.configuration)
+
+        self.assertFalse(MediaPermission.objects.filter(pk=granted.pk).exists())
 
     def test_errors_while_reading_role_mappings_still_assign_groups(self):
         with patch.object(User, "set_role_from_mapping", side_effect=RuntimeError("boom")):

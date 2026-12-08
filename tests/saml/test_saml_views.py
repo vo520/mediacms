@@ -251,3 +251,40 @@ class SLSViewTest(SAMLViewsTestCase):
             response = self.sls(auth)
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.content, b"bad request")
+
+
+class SAMLApprovalTest(TestCase):
+    @override_settings(USERS_NEEDS_TO_BE_APPROVED=True)
+    def test_a_saml_user_is_approved_on_login(self):
+        from types import SimpleNamespace
+
+        from saml_auth.adapter import perform_user_actions
+
+        user = User.objects.create_user(username="saml-user", password="x", email="saml@example.com", name="SAML User")
+        User.objects.filter(pk=user.pk).update(is_approved=None)
+        perform_user_actions(user, SimpleNamespace(extra_data={}, provider="saml"))
+        user.refresh_from_db()
+        self.assertTrue(user.is_approved)
+
+
+class SAMLUserLogoTest(TestCase):
+    def test_an_oversized_logo_is_skipped(self):
+        import base64
+
+        from saml_auth.adapter import MAX_USER_LOGO_BYTES, add_user_logo
+
+        user = User.objects.create_user(username="logo-user", password="x", email="logo@example.com", name="Logo")
+        payload = base64.b64encode(b"\xff\xd8\xff" + b"\x00" * MAX_USER_LOGO_BYTES).decode()
+        add_user_logo(user, {"jpegPhoto": [payload]})
+        user.refresh_from_db()
+        self.assertEqual(user.logo.name, "userlogos/user.jpg")
+
+    def test_a_payload_that_is_not_an_image_is_skipped(self):
+        import base64
+
+        from saml_auth.adapter import add_user_logo
+
+        user = User.objects.create_user(username="logo-user2", password="x", email="logo2@example.com", name="Logo")
+        add_user_logo(user, {"jpegPhoto": [base64.b64encode(b"<?php echo 1; ?>").decode()]})
+        user.refresh_from_db()
+        self.assertEqual(user.logo.name, "userlogos/user.jpg")

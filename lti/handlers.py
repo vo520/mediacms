@@ -16,9 +16,10 @@ import logging
 from allauth.account.models import EmailAddress
 from django.conf import settings
 from django.contrib.auth import login
+from django.db.models import Q
 from django.utils import timezone
 
-from files.models import Category
+from files.models import Category, MediaPermission
 from rbac.models import RBACGroup, RBACMembership, RBACRole
 from users.models import User
 
@@ -107,6 +108,7 @@ def _ensure_course_context(platform, context_id, title, label, resource_link_id)
             category=category,
             rbac_group=rbac_group,
         )
+        logger.info('_ensure_course_context: created category %s and group %s for context %s of %s', category.pk, rbac_group.pk, context_id, platform.name)
 
     return category, rbac_group, resource_link
 
@@ -116,21 +118,23 @@ _VALID_RBAC_ROLES = {r.value for r in RBACRole}
 
 def _ensure_membership(user, rbac_group, group_role):
     """
-    Ensure the user is a member of rbac_group with group_role.
-    Updates the role if it differs from the current one, in either direction.
+    Ensure the user is a member of rbac_group with group_role, and with no other role.
+
+    The admin form adds one row per role, so a user can hold several rows in a group;
+    the LMS role has to replace all of them, otherwise a downgrade leaves the higher one.
     """
     if group_role not in _VALID_RBAC_ROLES:
         return
-    existing = RBACMembership.objects.filter(user=user, rbac_group=rbac_group).first()
-    if existing:
-        if group_role != existing.role:
-            existing.role = group_role
-            existing.save(update_fields=['role'])
-    else:
-        try:
+    rows = list(RBACMembership.objects.filter(user=user, rbac_group=rbac_group))
+    stale = [row for row in rows if row.role != group_role]
+    if stale:
+        logger.info('_ensure_membership: %s role in group %s changed %s -> %s', user.username, rbac_group.pk, ', '.join(sorted({row.role for row in stale})), group_role)
+    try:
+        RBACMembership.objects.filter(pk__in=[row.pk for row in stale]).delete()
+        if not any(row.role == group_role for row in rows):
             RBACMembership.objects.create(user=user, rbac_group=rbac_group, role=group_role)
-        except Exception:
-            pass
+    except Exception as exc:
+        logger.warning('_ensure_membership: could not set %s to %s in group %s: %s', user.username, group_role, rbac_group.pk, exc)
 
 
 def provision_lti_user(platform, claims):
@@ -172,9 +176,18 @@ def provision_lti_user(platform, claims):
     if user is not None:
         update_fields = []
 
+        if settings.USERS_NEEDS_TO_BE_APPROVED and not user.is_approved:
+            # The LMS authenticated the account, so it does not wait for approval
+            user.is_approved = True
+            update_fields.append('is_approved')
+
         if email and user.email != email:
-            user.email = email
-            update_fields.append('email')
+            # The rest of the app treats an address as belonging to one account, so an LMS assertion cannot take another one.
+            if User.objects.filter(email__iexact=email).exclude(pk=user.pk).exists():
+                logger.warning('provision_lti_user: kept %s for %s, claim asserted %s which another account owns', user.email, user.username, email)
+            else:
+                user.email = email
+                update_fields.append('email')
         if given_name and user.first_name != given_name:
             user.first_name = given_name
             update_fields.append('first_name')
@@ -206,6 +219,7 @@ def provision_lti_user(platform, claims):
         last_name=family_name,
         name=name or username,
         is_active=True,
+        is_approved=True,
     )
 
     if email:
@@ -278,6 +292,7 @@ def provision_lti_bulk_contexts(platform, user, publish_data_raw):
         return
 
     seen_group_ids = set()
+    all_mappings = _role_mappings(platform)
 
     for course in courses:
         try:
@@ -287,7 +302,8 @@ def provision_lti_bulk_contexts(platform, user, publish_data_raw):
 
             fullname = course.get('fullname', '')
             shortname = course.get('shortname', '')
-            group_role = DEFAULT_LTI_ROLE_MAPPINGS.get(course.get('role', 'student'), {}).get('group_role', 'member')
+            role = str(course.get('role') or 'student')
+            group_role = all_mappings.get(role, {}).get('group_role') or 'member'
 
             _, rbac_group, _ = _ensure_course_context(
                 platform=platform,
@@ -308,19 +324,30 @@ def provision_lti_bulk_contexts(platform, user, publish_data_raw):
                 exc,
             )
 
-    # Remove memberships for groups that belong to this platform but were absent
-    # from the current publishdata — meaning the user is no longer enrolled.
-    if seen_group_ids:
+    # Removal is destructive and the payload can lag behind enrolments, so it needs the platform opt-in.
+    if seen_group_ids and platform.remove_from_groups_on_unenroll:
         platform_group_ids = set(LTIResourceLink.objects.filter(platform=platform, rbac_group__isnull=False).values_list('rbac_group_id', flat=True))
         stale_ids = platform_group_ids - seen_group_ids
         if stale_ids:
+            # The viewer permissions opened through the course go with the membership, otherwise they outlive it.
+            # Media shared into a course is tracked by EmbedMediaCourse, not by the Media.category m2m.
+            stale_categories = Category.objects.filter(rbac_groups__id__in=stale_ids)
+            course_media = Q(media__category__in=stale_categories) | Q(media__embed_courses__category__in=stale_categories)
+            revoked, _ = MediaPermission.objects.filter(user=user, source=MediaPermission.SOURCE_LTI_EMBED).filter(course_media).delete()
             deleted, _ = RBACMembership.objects.filter(user=user, rbac_group_id__in=stale_ids).delete()
-            if deleted:
+            if deleted or revoked:
                 logger.info(
-                    'provision_lti_bulk_contexts: removed %d stale membership(s) for user %s',
+                    'provision_lti_bulk_contexts: removed %d stale membership(s) and %d course permission(s) for user %s',
                     deleted,
+                    revoked,
                     user.username,
                 )
+
+
+def _role_mappings(platform):
+    """Platform-specific role mappings layered over the defaults."""
+    custom_mappings = {m.lti_role: {'global_role': m.global_role, 'group_role': m.group_role} for m in LTIRoleMapping.objects.filter(platform=platform)}
+    return {**DEFAULT_LTI_ROLE_MAPPINGS, **custom_mappings}
 
 
 def apply_lti_roles(user, platform, lti_roles, rbac_group):
@@ -339,8 +366,7 @@ def apply_lti_roles(user, platform, lti_roles, rbac_group):
         else:
             short_roles.append(role)
 
-    custom_mappings = {m.lti_role: {'global_role': m.global_role, 'group_role': m.group_role} for m in LTIRoleMapping.objects.filter(platform=platform)}
-    all_mappings = {**DEFAULT_LTI_ROLE_MAPPINGS, **custom_mappings}
+    all_mappings = _role_mappings(platform)
 
     global_role = 'user'
     group_role = 'member'

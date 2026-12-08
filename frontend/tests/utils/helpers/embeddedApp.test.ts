@@ -166,11 +166,17 @@ describe('js/utils/helpers', () => {
         });
 
         describe('getParentMediaBase', () => {
-            test('Stores base from query and returns it later', () => {
-                visit('?parent_media_base=' + encodeURIComponent('https://lms.example/media'));
+            test('Returns the base the server exposed and keeps it for later navigation', () => {
+                (globalThis as { PARENT_MEDIA_BASE?: string | null }).PARENT_MEDIA_BASE = 'https://lms.example/media';
                 expect(getParentMediaBase()).toBe('https://lms.example/media');
+                delete (globalThis as { PARENT_MEDIA_BASE?: string | null }).PARENT_MEDIA_BASE;
                 visit('');
                 expect(getParentMediaBase()).toBe('https://lms.example/media');
+            });
+
+            test('Ignores a base typed into the query string', () => {
+                visit('?mode=lms_embed_mode&parent_media_base=' + encodeURIComponent('https://phish.example'));
+                expect(getParentMediaBase()).toBeNull();
             });
 
             test('Standard mode clears and returns null', () => {

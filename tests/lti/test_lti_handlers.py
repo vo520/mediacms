@@ -13,8 +13,8 @@ from lti_testkit import (
     launch_claims,
 )
 
-from files.models import Category
-from files.tests import create_account
+from files.models import Category, EmbedMediaCourse, MediaPermission
+from files.tests import create_account, create_media
 from lti.handlers import (
     apply_lti_roles,
     create_lti_session,
@@ -74,6 +74,17 @@ class ProvisionLTIUserTest(TestCase):
         other_lms = create_platform(platform_id="https://other-lms.example.com", client_id="other")
         other = provision_lti_user(other_lms, launch_claims(sub="sub-collide", email="someone@other.example.com"))
         self.assertNotEqual(other.pk, user.pk)
+
+    def test_a_claimed_email_of_another_account_is_ignored(self):
+        create_account(username="email_owner", email="taken@school.example.com")
+        user = provision_lti_user(self.platform, launch_claims(sub="sub-email-clash", email="mine@school.example.com"))
+
+        with self.assertLogs("lti.handlers", level="WARNING"):
+            again = provision_lti_user(self.platform, launch_claims(sub="sub-email-clash", email="taken@school.example.com"))
+
+        again.refresh_from_db()
+        self.assertEqual(again.pk, user.pk)
+        self.assertEqual(again.email, "mine@school.example.com")
 
     def test_taken_username_gets_a_deterministic_suffix(self):
         create_account(username="jane_doe")
@@ -214,6 +225,37 @@ class ApplyLTIRolesTest(TestCase):
         self.assertEqual(self._role(), "member")
         self.assertEqual(RBACMembership.objects.filter(user=self.user, rbac_group=self.group).count(), 1)
 
+    def test_a_second_role_row_does_not_block_a_downgrade(self):
+        RBACMembership.objects.create(user=self.user, rbac_group=self.group, role="member")
+        RBACMembership.objects.create(user=self.user, rbac_group=self.group, role="manager")
+
+        apply_lti_roles(self.user, self.platform, [LIS_MEMBERSHIP + "Learner"], self.group)
+
+        self.assertEqual(list(RBACMembership.objects.filter(user=self.user, rbac_group=self.group).values_list("role", flat=True)), ["member"])
+
+    def test_a_downgrade_works_when_the_higher_role_row_came_first(self):
+        RBACMembership.objects.create(user=self.user, rbac_group=self.group, role="manager")
+        RBACMembership.objects.create(user=self.user, rbac_group=self.group, role="member")
+
+        apply_lti_roles(self.user, self.platform, [LIS_MEMBERSHIP + "Learner"], self.group)
+
+        self.assertEqual(list(RBACMembership.objects.filter(user=self.user, rbac_group=self.group).values_list("role", flat=True)), ["member"])
+
+    def test_an_upgrade_replaces_the_older_role_row(self):
+        RBACMembership.objects.create(user=self.user, rbac_group=self.group, role="member")
+
+        apply_lti_roles(self.user, self.platform, [LIS_MEMBERSHIP + "Instructor"], self.group)
+
+        self.assertEqual(list(RBACMembership.objects.filter(user=self.user, rbac_group=self.group).values_list("role", flat=True)), ["manager"])
+
+    def test_a_role_change_is_logged(self):
+        apply_lti_roles(self.user, self.platform, [LIS_MEMBERSHIP + "Instructor"], self.group)
+
+        with self.assertLogs("lti.handlers", level="INFO") as logs:
+            apply_lti_roles(self.user, self.platform, [LIS_MEMBERSHIP + "Learner"], self.group)
+
+        self.assertIn("manager -> member", logs.output[0])
+
     def test_platform_role_mapping_can_grant_global_role(self):
         LTIRoleMapping.objects.create(platform=self.platform, lti_role="Instructor", global_role="editor", group_role="contributor")
         self.assertEqual(apply_lti_roles(self.user, self.platform, [LIS_MEMBERSHIP + "Instructor"], self.group), ("editor", "contributor"))
@@ -309,6 +351,42 @@ class ProvisionBulkContextsTest(TestCase):
         provision_lti_bulk_contexts(self.platform, self.user, encode_publishdata([{"id": 31, "fullname": "B"}]))
         self.assertEqual(self._memberships(), {"31": "member"})
         self.assertTrue(LTIResourceLink.objects.filter(platform=self.platform, context_id="30").exists())
+
+    def test_bulk_provisioning_honours_the_platform_role_mappings(self):
+        LTIRoleMapping.objects.create(platform=self.platform, lti_role="student", group_role="contributor")
+        provision_lti_bulk_contexts(self.platform, self.user, encode_publishdata([{"id": 60, "fullname": "Mapped"}]))
+        self.assertEqual(self._memberships(), {"60": "contributor"})
+
+    def test_leaving_a_course_drops_the_permissions_it_granted(self):
+        provision_lti_bulk_contexts(self.platform, self.user, encode_publishdata([{"id": 100, "fullname": "Left"}, {"id": 101, "fullname": "Stays"}]))
+        left = LTIResourceLink.objects.get(platform=self.platform, context_id="100").category
+        course_media = create_media(self.user, title="course media")
+        course_media.category.add(left)
+        granted = MediaPermission.objects.create(owner_user=self.user, user=self.user, media=course_media, permission="viewer", source=MediaPermission.SOURCE_LTI_EMBED)
+        other_media = create_media(self.user, title="shared elsewhere")
+        explicit = MediaPermission.objects.create(owner_user=self.user, user=self.user, media=other_media, permission="viewer", source=MediaPermission.SOURCE_EXPLICIT)
+
+        provision_lti_bulk_contexts(self.platform, self.user, encode_publishdata([{"id": 101, "fullname": "Stays"}]))
+
+        self.assertFalse(MediaPermission.objects.filter(pk=granted.pk).exists())
+        self.assertTrue(MediaPermission.objects.filter(pk=explicit.pk).exists())
+
+    def test_leaving_a_course_drops_the_permissions_of_embedded_media(self):
+        provision_lti_bulk_contexts(self.platform, self.user, encode_publishdata([{"id": 100, "fullname": "Left"}, {"id": 101, "fullname": "Stays"}]))
+        left = LTIResourceLink.objects.get(platform=self.platform, context_id="100").category
+        embedded = create_media(self.user, title="embedded media")
+        EmbedMediaCourse.objects.create(media=embedded, category=left)
+        granted = MediaPermission.objects.create(owner_user=self.user, user=self.user, media=embedded, permission="viewer", source=MediaPermission.SOURCE_LTI_EMBED)
+
+        provision_lti_bulk_contexts(self.platform, self.user, encode_publishdata([{"id": 101, "fullname": "Stays"}]))
+
+        self.assertFalse(MediaPermission.objects.filter(pk=granted.pk).exists())
+
+    def test_memberships_survive_when_the_platform_did_not_opt_into_removal(self):
+        platform = create_platform(client_id="bulk-no-removal")
+        provision_lti_bulk_contexts(platform, self.user, encode_publishdata([{"id": 90, "fullname": "A"}, {"id": 91, "fullname": "B"}]))
+        provision_lti_bulk_contexts(platform, self.user, encode_publishdata([{"id": 91, "fullname": "B"}]))
+        self.assertEqual(RBACMembership.objects.filter(user=self.user, rbac_group__lti_resource_links__platform=platform).count(), 2)
 
     def test_other_users_and_platforms_are_untouched_by_unenrolment_cleanup(self):
         classmate = create_account(username="bulk_classmate")

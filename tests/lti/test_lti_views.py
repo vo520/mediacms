@@ -27,6 +27,7 @@ from lti_testkit import (
     tool_public_key,
 )
 
+from files import helpers
 from files.models import Category, MediaPermission
 from files.tests import create_account, create_media
 from lti.models import LTILaunchLog, LTIResourceLink, LTIToolKeys, LTIUserMapping
@@ -189,13 +190,31 @@ class LaunchViewResourceLinkTest(LaunchFlowMixin, TestCase):
         owner = create_account(username="launch_media_owner")
         media = create_media(owner, title="Launch clip", state="public")
         response = self.launch(custom={"media_friendly_token": media.friendly_token, "embed_show_title": "1", "t": "30", "parent_media_base": "https://lms.example.com/a b"})
-        self.assertEqual(redirect_target(response), f"/lti/embed/{media.friendly_token}/?mode=lms_embed_mode&showTitle=1&t=30&parent_media_base=https%3A%2F%2Flms.example.com%2Fa%20b")
+        target = redirect_target(response)
+        params = parse_qs(urlparse(target).query)
+        self.assertEqual({key: params[key] for key in ("showTitle", "t")}, {"showTitle": ["1"], "t": ["30"]})
+        self.assertTrue(target.startswith(f"/lti/embed/{media.friendly_token}/?"))
+        self.assertEqual(helpers.unsign_parent_media_base(params["parent_media_base"][0]), "https://lms.example.com/a b")
+
+    def test_parent_media_base_reaches_the_embed_page_escaped(self):
+        owner = create_account(username="pmb_owner")
+        media = create_media(owner, title="PMB clip", state="public")
+        response = self.launch(custom={"media_friendly_token": media.friendly_token, "parent_media_base": "https://lms.example/my_media.php?courseid=2&section=3"})
+        params = parse_qs(urlparse(redirect_target(response)).query)
+        embed = self.client.get("/embed", {"m": media.friendly_token, "parent_media_base": params["parent_media_base"][0]})
+        self.assertContains(embed, r'window.PARENT_MEDIA_BASE = "https://lms.example/my_media.php?courseid=2\u0026section=3";')
 
     def test_filter_launch_takes_media_and_embed_options_from_state(self):
         owner = create_account(username="filter_media_owner")
         media = create_media(owner, title="Filter clip", state="public")
         response = self.launch(oidc_params={"media_token": media.friendly_token, "embed_width": "640", "embed_show_related": "0"})
         self.assertEqual(redirect_target(response), f"/lti/embed/{media.friendly_token}/?mode=lms_embed_mode&showRelated=0&width=640")
+
+    def test_link_title_with_reserved_characters_is_url_encoded(self):
+        owner = create_account(username="title_media_owner")
+        media = create_media(owner, title="Title clip", state="public")
+        response = self.launch(custom={"media_friendly_token": media.friendly_token, "embed_link_title": 'A"&B'})
+        self.assertEqual(redirect_target(response), f"/lti/embed/{media.friendly_token}/?mode=lms_embed_mode&linkTitle=A%22%26B")
 
     def test_launch_for_deleted_media_reports_not_found(self):
         response = self.launch(custom={"media_id": "gone"})
@@ -407,6 +426,11 @@ class LaunchViewDeepLinkingTest(LaunchFlowMixin, TestCase):
         response = self.deep_link_launch(custom={"media_friendly_token": self.media.friendly_token, "embed_height": "300"})
         self.assertEqual(redirect_target(response), f"/lti/embed/{self.media.friendly_token}/?mode=lms_embed_mode&height=300")
 
+    def test_filter_deep_linking_launch_signs_the_parent_media_base(self):
+        response = self.deep_link_launch(custom={"media_friendly_token": self.media.friendly_token, "parent_media_base": "https://lms.example/my_media.php?courseid=2"})
+        params = parse_qs(urlparse(redirect_target(response)).query)
+        self.assertEqual(helpers.unsign_parent_media_base(params["parent_media_base"][0]), "https://lms.example/my_media.php?courseid=2")
+
     def test_deep_linking_launch_without_return_url_is_rejected(self):
         response = self.deep_link_launch(deep_link_return_url="")
         self.assertEqual(response.status_code, 400)
@@ -443,6 +467,12 @@ class EmbedMediaLTIViewTest(LaunchFlowMixin, TestCase):
         response = self.client.get(self.embed_url(self.public), {"showTitle": "1", "embed_start_time": "12"})
         self.assertRedirects(response, f"/embed?m={self.public.friendly_token}&mode=lms_embed_mode&showTitle=1&t=12", fetch_redirect_response=False)
 
+    def test_signed_parent_media_base_survives_the_hop_to_the_embed_player(self):
+        signed = helpers.sign_parent_media_base("https://lms.example/my_media.php")
+        response = self.client.get(self.embed_url(self.public), {"parent_media_base": signed})
+        params = parse_qs(urlparse(response["Location"]).query)
+        self.assertEqual(helpers.unsign_parent_media_base(params["parent_media_base"][0]), "https://lms.example/my_media.php")
+
     def test_show_media_page_redirects_to_full_media_page(self):
         response = self.client.get(self.embed_url(self.public), {"show_media_page": "true"})
         self.assertRedirects(response, f"/view?m={self.public.friendly_token}&mode=lms_embed_mode&show_media_page=true", fetch_redirect_response=False)
@@ -467,6 +497,13 @@ class EmbedMediaLTIViewTest(LaunchFlowMixin, TestCase):
         self.assertEqual((permission.permission, permission.owner_user, permission.source), ("viewer", self.owner, MediaPermission.SOURCE_LTI_EMBED))
         self.client.get(self.embed_url(self.private))
         self.assertEqual(MediaPermission.objects.filter(user=user, media=self.private).count(), 1)
+
+    def test_course_member_cannot_embed_media_shared_into_another_course(self):
+        self.launch()
+        other_course = Category.objects.create(title="Another course", is_rbac_category=True)
+        self.private.category.add(other_course)
+        self.assertEqual(self.client.get(self.embed_url(self.private)).status_code, 403)
+        self.assertFalse(MediaPermission.objects.exists())
 
     def test_owner_can_embed_own_private_media_in_lti_session(self):
         LTIUserMapping.objects.create(platform=self.platform, lti_user_id="owner-sub", user=self.owner)

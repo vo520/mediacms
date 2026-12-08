@@ -22,6 +22,7 @@ from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils.decorators import method_decorator
+from django.utils.html import escape
 from django.views import View
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
@@ -30,7 +31,8 @@ from pylti1p3.exception import LtiException
 from pylti1p3.message_launch import MessageLaunch
 from pylti1p3.oidc_login import OIDCLogin
 
-from files.models import Media, MediaPermission
+from files import helpers
+from files.models import EmbedMediaCourse, Media, MediaPermission
 from rbac.models import RBACMembership
 
 from .adapters import DjangoRequest, DjangoSessionService, DjangoToolConfig
@@ -217,13 +219,10 @@ class LaunchView(View):
             'parent_media_base': 'parent_media_base',
         }
 
-        url_encode_keys = {'parent_media_base'}
-
         for key, param_name in param_mapping.items():
             value = params_dict.get(key)
             if value:
-                encoded_value = quote(str(value), safe='') if key in url_encode_keys else value
-                param_str = f"{param_name}={encoded_value}"
+                param_str = f"{param_name}={quote(str(value), safe='')}"
                 if param_str not in embed_params:
                     embed_params.append(param_str)
 
@@ -389,11 +388,12 @@ class LaunchView(View):
 
             # Use HTML meta refresh instead of HTTP redirect to ensure session cookie is sent
             # In cross-site/iframe contexts, HTTP 302 redirects may not preserve session cookies
+            safe_redirect_url = escape(redirect_url)
             html_content = f"""
             <!DOCTYPE html>
             <html>
             <head>
-                <meta http-equiv="refresh" content="0;url={redirect_url}">
+                <meta http-equiv="refresh" content="0;url={safe_redirect_url}">
                 <title>Loading...</title>
                 <style>
                     body {{
@@ -413,7 +413,7 @@ class LaunchView(View):
             <body>
                 <div class="loader">
                     <p>Loading MediaCMS...</p>
-                    <p><small>If you are not redirected, <a href="{redirect_url}">click here</a></small></p>
+                    <p><small>If you are not redirected, <a href="{safe_redirect_url}">click here</a></small></p>
                 </div>
             </body>
             </html>
@@ -461,6 +461,10 @@ class LaunchView(View):
         if media_id:
             try:
                 media = Media.objects.get(friendly_token=media_id)
+                custom = dict(custom)
+                if custom.get('parent_media_base'):
+                    # Only the launch may set this; the embed page rejects unsigned values.
+                    custom['parent_media_base'] = helpers.sign_parent_media_base(custom['parent_media_base'])
                 embed_params = self.extract_embed_params_from_dict(custom)
                 base_url = reverse('lti:embed_media', args=[media.friendly_token])
                 return self.build_url_with_embed_params(base_url, embed_params)
@@ -619,6 +623,10 @@ class LaunchView(View):
         media_token = custom_claims.get('media_friendly_token')
 
         if media_token:
+            custom_claims = dict(custom_claims)
+            if custom_claims.get('parent_media_base'):
+                # Only the launch may set this; the embed page rejects unsigned values.
+                custom_claims['parent_media_base'] = helpers.sign_parent_media_base(custom_claims['parent_media_base'])
             embed_params = self.extract_embed_params_from_dict(custom_claims)
             base_url = reverse('lti:embed_media', args=[media_token])
             redirect_url = self.build_url_with_embed_params(base_url, embed_params)
@@ -630,7 +638,7 @@ class LaunchView(View):
         <!DOCTYPE html>
         <html>
         <head>
-            <meta http-equiv="refresh" content="0;url={redirect_url}">
+            <meta http-equiv="refresh" content="0;url={escape(redirect_url)}">
             <title>Loading...</title>
         </head>
         <body>
@@ -738,11 +746,12 @@ class EmbedMediaLTIView(View):
                         .select_related('rbac_group')
                         .first()
                     )
-                    if resource_link and resource_link.rbac_group:
-                        has_course_access = RBACMembership.objects.filter(
-                            user=request.user,
-                            rbac_group=resource_link.rbac_group,
-                        ).exists()
+                    if resource_link and resource_link.rbac_group and resource_link.category_id:
+                        # Membership of the course is not enough: the media has to have
+                        # been shared into this course, not into some other one
+                        in_course = media.category.filter(pk=resource_link.category_id).exists() or EmbedMediaCourse.objects.filter(media=media, category_id=resource_link.category_id).exists()
+                        is_member = RBACMembership.objects.filter(user=request.user, rbac_group=resource_link.rbac_group).exists()
+                        has_course_access = in_course and is_member
                         if has_course_access:
                             # create an entry so it shows up under shared with me
                             MediaPermission.objects.get_or_create(

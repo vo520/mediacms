@@ -118,16 +118,19 @@ export function submitDeepLinkSelection(mediaToken: string): boolean {
 // player navigate the parent frame to the host's own media viewer (e.g. Moodle My Media)
 // instead of opening a bare MediaCMS URL. The VideoViewer appends `?token=<friendly_token>`
 // and uses `target="_parent"` to perform the navigation.
+// The server only exposes the value after checking it was signed by an LTI launch, so a
+// link to this page cannot decide on its own where that navigation goes.
 export function getParentMediaBase(): string | null {
     try {
         const params = new URL(globalThis.location.href).searchParams;
         const mode = params.get('mode');
-        const base = params.get('parent_media_base');
 
         if (mode === 'standard') {
             sessionStorage.removeItem('parent_media_base');
             return null;
         }
+
+        const base = (globalThis as { PARENT_MEDIA_BASE?: string | null }).PARENT_MEDIA_BASE;
 
         if (base) {
             sessionStorage.setItem('parent_media_base', base);

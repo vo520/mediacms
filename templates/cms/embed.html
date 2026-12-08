@@ -11,5 +11,6 @@
 {% block content %}<div id="page-embed"></div>{% endblock content %}
 
 {% block bottomimports %}
+    <script>window.PARENT_MEDIA_BASE = {{ PARENT_MEDIA_BASE|safe }};</script>
     <script src="{% static "js/embed.js" %}?v={{ VERSION }}"></script>
 {% endblock bottomimports %}

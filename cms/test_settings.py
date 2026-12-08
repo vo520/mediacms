@@ -9,6 +9,15 @@ from .settings import BASE_DIR, DATABASES  # noqa: E402
 
 CELERY_TASK_ALWAYS_EAGER = True
 
+# A deployment's local_settings.py would otherwise turn the test client's requests into
+# redirects, reject its host, and change the default state of new media
+SECURE_SSL_REDIRECT = False
+ALLOWED_HOSTS = ["*"]
+PORTAL_WORKFLOW = "public"
+REGISTER_ALLOWED = True
+USERS_CAN_SELF_REGISTER = True
+MINIMUM_RESOLUTIONS_TO_ENCODE = [144, 240]
+
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "mediacms-tests"}}

@@ -6,12 +6,12 @@ from django.urls import path, re_path
 from django.views.generic.base import TemplateView
 from drf_yasg import openapi
 from drf_yasg.views import get_schema_view
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 
 schema_view = get_schema_view(
     openapi.Info(title="MediaCMS API", default_version='v1', contact=openapi.Contact(url="https://mediacms.io"), x_logo={"url": "../../static/images/logo_dark.svg"}),
-    public=True,
-    permission_classes=(AllowAny,),
+    public=False,
+    permission_classes=(IsAuthenticated,),
 )
 
 # refactor seriously

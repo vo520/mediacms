@@ -153,6 +153,13 @@ RESTRICTED_DOMAINS_FOR_USER_REGISTRATION = ["xxx.com", "emaildomainwhatever.com"
 # will have to be approved before they can login successfully
 USERS_NEEDS_TO_BE_APPROVED = False
 
+# How many contact-form messages a single user may send per day
+CONTACT_USER_DAILY_LIMIT = 20
+
+# Failed logins per client ip and username before the endpoint answers 429
+LOGIN_FAIL_LIMIT = 10
+LOGIN_FAIL_WINDOW_SECONDS = 900
+
 # Comma separated list of domains:  ["organization.com", "private.organization.com", "org2.com"]
 # Empty list disables.
 ALLOWED_DOMAINS_FOR_USER_REGISTRATION = []
@@ -208,9 +215,6 @@ HLS_DIR = os.path.join(MEDIA_ROOT, "hls/")
 # When True, nginx delegates authorization for /media/<protected>/... to a
 # Django endpoint that checks the Media's state and the user's access.
 USE_X_ACCEL_REDIRECT = True
-# Subdirectories of MEDIA_ROOT that should be gated. "chunks" is intentionally
-# omitted (upload state, not playback).
-X_ACCEL_PROTECTED_PATHS = ["encoded", "hls", "original"]
 X_ACCEL_AUTH_CACHE_SECONDS = 300
 
 FFMPEG_COMMAND = "ffmpeg"  # this is the path
